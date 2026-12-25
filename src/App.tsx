@@ -2192,7 +2192,7 @@ export default function App() {
       <div className="absolute inset-0 animate-nebula bg-[radial-gradient(circle_at_30%_40%,rgba(139,92,246,0.06)_1%,transparent_100%)] pointer-events-none" />
 
       {/* Main Container */}
-      <div className="max-w-6xl w-full mx-auto p-4 md:p-6 lg:p-8 flex-1 flex flex-col relative z-10 justify-center">
+      <div className="max-w-[1360px] w-full mx-auto p-4 md:p-6 lg:p-8 flex-1 flex flex-col relative z-10 justify-center">
         
         {/* Header HUD Row */}
         <header className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-6 pb-4 border-b border-white/10" id="cosmic-header-row">
@@ -2339,7 +2339,7 @@ export default function App() {
                 {/* Compact Sticky Mobile Mini-HUD (lg:hidden) */}
                 <div
                   className="lg:hidden sticky top-2 z-40 w-full mb-2 glass-panel rounded-2xl px-2.5 py-2 border border-white/15 bg-[#0a0616]/96 shadow-xl flex items-center justify-between gap-2"
-                  style={{ maxWidth: `${CONTAINER_WIDTH}px` }}
+                  style={{ maxWidth: "min(600px, calc(78vh * 460 / 680))" }}
                   id="mobile-sticky-hud"
                 >
                   <div className="min-w-0">
@@ -2424,7 +2424,7 @@ export default function App() {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -6 }}
                     className="w-full mb-2 bg-[#160c30]/94 border border-purple-500/30 rounded-xl p-2 px-3.5 flex items-center justify-between text-xs text-purple-200 font-mono shadow-md"
-                    style={{ maxWidth: `${CONTAINER_WIDTH}px` }}
+                    style={{ maxWidth: "min(600px, calc(78vh * 460 / 680))" }}
                     id="orbital-advice-banner"
                   >
                     <div className="flex items-center gap-2">
@@ -2449,7 +2449,7 @@ export default function App() {
                 {isReplaying && (
                   <div
                     className="w-full mb-2 bg-indigo-950/90 border border-indigo-400/50 rounded-xl p-2.5 px-4 flex items-center justify-between gap-2 text-xs text-indigo-200 font-mono shadow-xl relative z-30"
-                    style={{ maxWidth: `${CONTAINER_WIDTH}px` }}
+                    style={{ maxWidth: "min(600px, calc(78vh * 460 / 680))" }}
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <Disc className={`w-4 h-4 text-indigo-300 shrink-0 ${replayCompleted ? "" : "animate-spin"}`} />
@@ -2482,7 +2482,7 @@ export default function App() {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -10 }}
                     className="w-full mb-3 bg-amber-500/15 border border-amber-500/30 rounded-xl p-3 px-4 flex items-center justify-between text-xs text-amber-200 font-mono shadow-lg shadow-amber-500/5 relative overflow-hidden"
-                    style={{ maxWidth: `${CONTAINER_WIDTH}px` }}
+                    style={{ maxWidth: "min(600px, calc(78vh * 460 / 680))" }}
                     id="no-moves-warning"
                   >
                     <div className="absolute inset-0 bg-amber-500/5 animate-pulse pointer-events-none" />
@@ -2499,7 +2499,7 @@ export default function App() {
                 {/* Physical Jar Frame */}
                 <div 
                   className="w-full relative jar-container overflow-hidden select-none flex flex-col"
-                  style={{ maxWidth: `${CONTAINER_WIDTH}px` }}
+                  style={{ maxWidth: "min(600px, calc(78vh * 460 / 680))" }}
                   id="cosmic-jar-wrapper"
                 >
                   {/* Top-Right Floating Recent Merge Combos HUD Overlay & Heat Gauge */}

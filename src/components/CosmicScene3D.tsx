@@ -244,8 +244,8 @@ export const CosmicScene3D: React.FC<CosmicScene3DProps> = (props) => {
     fillLight.position.set(-6.0, 2.0, 5.0);
     scene.add(fillLight);
 
-    const rimLight = new THREE.PointLight("#a78bfa", 16, 18, 2);
-    rimLight.position.set(0, 4.2, -2.5);
+    const rimLight = new THREE.PointLight("#a78bfa", 8, 18, 2);
+    rimLight.position.set(0, 5.2, -3.8);
     scene.add(rimLight);
 
     const flareLight = new THREE.DirectionalLight("#ff8c1a", 0);
@@ -259,22 +259,25 @@ export const CosmicScene3D: React.FC<CosmicScene3DProps> = (props) => {
     const brushedMetal = texCache.getBrushedMetalTexture();
 
     const frameMat = new THREE.MeshStandardMaterial({
-      color: "#3b3556",
+      color: "#332d4d",
       map: brushedMetal,
-      metalness: 0.86,
-      roughness: 0.28,
+      metalness: 0.78,
+      roughness: 0.42,
+      envMapIntensity: 0.45,
     });
     const trimMat = new THREE.MeshStandardMaterial({
       color: "#7c5cf5",
-      metalness: 0.72,
-      roughness: 0.25,
+      metalness: 0.65,
+      roughness: 0.35,
+      envMapIntensity: 0.35,
       emissive: "#4c1d95",
-      emissiveIntensity: 0.55,
+      emissiveIntensity: 0.28,
     });
     const brassTrimMat = new THREE.MeshStandardMaterial({
       color: "#c8a972",
-      metalness: 0.9,
-      roughness: 0.24,
+      metalness: 0.85,
+      roughness: 0.32,
+      envMapIntensity: 0.55,
     });
 
     // Bottom plinth deck
@@ -291,9 +294,9 @@ export const CosmicScene3D: React.FC<CosmicScene3DProps> = (props) => {
 
     // Inner recessed floor glow plate
     const floorGlowMat = new THREE.MeshBasicMaterial({
-      color: "#5b21b6",
+      color: "#2e1065",
       transparent: true,
-      opacity: 0.18,
+      opacity: 0.14,
     });
     const floorGlow = new THREE.Mesh(new THREE.PlaneGeometry(JAR_W - 0.08, JAR_D - 0.18), floorGlowMat);
     floorGlow.rotation.x = -Math.PI / 2;
@@ -347,13 +350,14 @@ export const CosmicScene3D: React.FC<CosmicScene3DProps> = (props) => {
       vesselGroup.add(tL, tR);
     }
 
-    // Back obsidian glass panel
+    // Back obsidian glass panel (low-glare so planets and starfield stay crisp)
     const backGlassMat = new THREE.MeshStandardMaterial({
-      color: "#110a24",
-      metalness: 0.15,
-      roughness: 0.22,
+      color: "#090418",
+      metalness: 0.05,
+      roughness: 0.92,
+      envMapIntensity: 0.08,
       transparent: true,
-      opacity: 0.56,
+      opacity: 0.36,
       depthWrite: false,
     });
     const backGlass = new THREE.Mesh(new THREE.PlaneGeometry(JAR_W, JAR_H), backGlassMat);
@@ -365,9 +369,10 @@ export const CosmicScene3D: React.FC<CosmicScene3DProps> = (props) => {
     const sideGlassMat = new THREE.MeshPhysicalMaterial({
       color: "#7c6bc4",
       metalness: 0.0,
-      roughness: 0.08,
+      roughness: 0.25,
+      envMapIntensity: 0.18,
       transparent: true,
-      opacity: 0.11,
+      opacity: 0.07,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -740,7 +745,7 @@ export const CosmicScene3D: React.FC<CosmicScene3DProps> = (props) => {
       const ch = Math.max(1, Math.floor(rect0.height || CONTAINER_HEIGHT));
       composer = new EffectComposer(renderer);
       composer.addPass(new RenderPass(scene, camera));
-      bloomPass = new UnrealBloomPass(new THREE.Vector2(cw, ch), 0.36, 0.55, 0.72);
+      bloomPass = new UnrealBloomPass(new THREE.Vector2(cw, ch), 0.28, 0.5, 0.82);
       composer.addPass(bloomPass);
       composer.addPass(new OutputPass());
     }
