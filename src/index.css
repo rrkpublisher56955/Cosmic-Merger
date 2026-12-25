@@ -1,0 +1,85 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap');
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Custom Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 12, 30, 0.5);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(167, 139, 250, 0.3);
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(167, 139, 250, 0.6);
+}
+
+/* Cosmic pulsars and keyframe sparkles */
+@keyframes nebula-pulse {
+  0%, 100% {
+    opacity: 0.25;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(1.15);
+  }
+}
+
+.animate-nebula {
+  animation: nebula-pulse 10s ease-in-out infinite;
+}
+
+/* Custom styles for crisp obsidian panels (no backdrop-blur over WebGL) */
+.glass-panel {
+  background: rgba(16, 11, 32, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  border-radius: 24px;
+  box-shadow: 0 12px 40px -12px rgba(0, 0, 0, 0.85), inset 0 1px 1px rgba(255, 255, 255, 0.06);
+}
+
+.glass-panel-active {
+  background: rgba(24, 16, 48, 0.92);
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: 0 0 25px rgba(139, 92, 246, 0.15), inset 0 1px 1px rgba(255, 255, 255, 0.1);
+}
+
+.mesh-bg {
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(at 0% 0%, #1a0b3d 0%, transparent 50%), radial-gradient(at 100% 100%, #2d0e4d 0%, transparent 50%), radial-gradient(at 50% 50%, #0d0221 0%, #050110 100%);
+  z-index: -1;
+}
+
+.jar-container {
+  border: 2px solid rgba(196, 181, 253, 0.22);
+  border-radius: 22px;
+  background: #070312;
+  box-shadow: 0 24px 64px -16px rgba(0, 0, 0, 0.9), inset 0 0 32px rgba(124, 58, 237, 0.12);
+}
+
+.stardust {
+  position: absolute;
+  width: 2px;
+  height: 2px;
+  background: #fff;
+  border-radius: 50%;
+  opacity: 0.6;
+}
+
+.glitch-text {
+  text-shadow: 0 0 8px rgba(255, 255, 255, 0.4), 0 0 20px rgba(138, 43, 226, 0.2);
+}
+
+/* Cosmic jar outline */
+.jar-glow {
+  box-shadow: 0 0 35px rgba(255, 255, 255, 0.08), inset 0 0 25px rgba(255, 255, 255, 0.04);
+}
