@@ -69,6 +69,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { CosmicSoundboardModal } from "./components/CosmicSoundboardModal";
 import { CosmicScene3D } from "./components/CosmicScene3D";
 import { CosmicIntroBackdrop3D } from "./components/CosmicIntroBackdrop3D";
+import { CosmicStarfieldBg } from "./components/CosmicStarfieldBg";
 import { DailyMissionCard } from "./components/DailyMissionCard";
 
 export default function App() {
@@ -2185,22 +2186,27 @@ export default function App() {
         </div>
       )}
 
-      {/* Mesh Background for active play */}
-      {hasStarted && <div className="mesh-bg pointer-events-none" />}
+      {/* Mesh Background & Full-Screen Starfield for active play */}
+      {hasStarted && (
+        <>
+          <div className="mesh-bg pointer-events-none" />
+          <CosmicStarfieldBg />
+        </>
+      )}
       
       {/* Global Star Ambient Twinkle overlay */}
       <div className="absolute inset-0 animate-nebula bg-[radial-gradient(circle_at_30%_40%,rgba(139,92,246,0.06)_1%,transparent_100%)] pointer-events-none" />
 
       {/* Main Container */}
-      <div className="max-w-[1360px] w-full mx-auto p-4 md:p-6 lg:p-8 flex-1 flex flex-col relative z-10 justify-center">
+      <div className="max-w-[1540px] w-full mx-auto px-4 md:px-6 lg:px-8 py-3 md:py-4 flex-1 flex flex-col relative z-10 justify-center">
         
         {/* Header HUD Row */}
-        <header className="flex flex-col sm:flex-row items-center justify-between gap-4 mb-6 pb-4 border-b border-white/10" id="cosmic-header-row">
+        <header className="flex flex-col sm:flex-row items-center justify-between gap-3 mb-3 pb-2.5 border-b border-white/10" id="cosmic-header-row">
           <div className="text-center sm:text-left">
-            <h1 className="font-display text-4xl font-black tracking-tighter italic text-transparent bg-clip-text bg-gradient-to-r from-white via-slate-100 to-purple-300 flex items-center justify-center sm:justify-start gap-2">
+            <h1 className="font-display text-2xl sm:text-3xl font-black tracking-tighter italic text-transparent bg-clip-text bg-gradient-to-r from-white via-slate-100 to-purple-300 flex items-center justify-center sm:justify-start gap-2">
               COSMIC MERGER
             </h1>
-            <p className="text-purple-400 text-xs font-bold tracking-[0.3em] uppercase mt-1">
+            <p className="text-purple-400 text-[10px] font-bold tracking-[0.28em] uppercase mt-0.5">
               Singularity Protocol Active
             </p>
           </div>
@@ -2339,7 +2345,7 @@ export default function App() {
                 {/* Compact Sticky Mobile Mini-HUD (lg:hidden) */}
                 <div
                   className="lg:hidden sticky top-2 z-40 w-full mb-2 glass-panel rounded-2xl px-2.5 py-2 border border-white/15 bg-[#0a0616]/96 shadow-xl flex items-center justify-between gap-2"
-                  style={{ maxWidth: "min(600px, calc(78vh * 460 / 680))" }}
+                  style={{ maxWidth: "min(680px, calc(84vh * 460 / 680))" }}
                   id="mobile-sticky-hud"
                 >
                   <div className="min-w-0">
@@ -2424,7 +2430,7 @@ export default function App() {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -6 }}
                     className="w-full mb-2 bg-[#160c30]/94 border border-purple-500/30 rounded-xl p-2 px-3.5 flex items-center justify-between text-xs text-purple-200 font-mono shadow-md"
-                    style={{ maxWidth: "min(600px, calc(78vh * 460 / 680))" }}
+                    style={{ maxWidth: "min(680px, calc(84vh * 460 / 680))" }}
                     id="orbital-advice-banner"
                   >
                     <div className="flex items-center gap-2">
@@ -2449,7 +2455,7 @@ export default function App() {
                 {isReplaying && (
                   <div
                     className="w-full mb-2 bg-indigo-950/90 border border-indigo-400/50 rounded-xl p-2.5 px-4 flex items-center justify-between gap-2 text-xs text-indigo-200 font-mono shadow-xl relative z-30"
-                    style={{ maxWidth: "min(600px, calc(78vh * 460 / 680))" }}
+                    style={{ maxWidth: "min(680px, calc(84vh * 460 / 680))" }}
                   >
                     <div className="flex items-center gap-2 min-w-0">
                       <Disc className={`w-4 h-4 text-indigo-300 shrink-0 ${replayCompleted ? "" : "animate-spin"}`} />
@@ -2482,7 +2488,7 @@ export default function App() {
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, y: -10 }}
                     className="w-full mb-3 bg-amber-500/15 border border-amber-500/30 rounded-xl p-3 px-4 flex items-center justify-between text-xs text-amber-200 font-mono shadow-lg shadow-amber-500/5 relative overflow-hidden"
-                    style={{ maxWidth: "min(600px, calc(78vh * 460 / 680))" }}
+                    style={{ maxWidth: "min(680px, calc(84vh * 460 / 680))" }}
                     id="no-moves-warning"
                   >
                     <div className="absolute inset-0 bg-amber-500/5 animate-pulse pointer-events-none" />
@@ -2499,11 +2505,11 @@ export default function App() {
                 {/* Physical Jar Frame */}
                 <div 
                   className="w-full relative jar-container overflow-hidden select-none flex flex-col"
-                  style={{ maxWidth: "min(600px, calc(78vh * 460 / 680))" }}
+                  style={{ maxWidth: "min(680px, calc(84vh * 460 / 680))" }}
                   id="cosmic-jar-wrapper"
                 >
                   {/* Top-Right Floating Recent Merge Combos HUD Overlay & Heat Gauge */}
-                  <div className="absolute top-3 right-3 z-30 flex flex-col gap-1.5 pointer-events-none items-end max-w-[180px]">
+                  <div className="absolute top-3 right-5 z-30 flex flex-col gap-1.5 pointer-events-none items-end max-w-[180px]">
                     <AnimatePresence>
                       {recentCombos.map((combo) => (
                         <motion.div
