@@ -17,18 +17,32 @@ import {
   Activity,
   X,
   Pause,
-  Settings as SettingsIcon
+  Settings as SettingsIcon,
+  Flame,
+  Disc,
+  Calendar,
+  History,
+  Trash2,
+  Timer,
+  Infinity as InfinityIcon,
+  ArrowLeftRight
 } from "lucide-react";
 
-import { PhysicsBody, Particle, GameStats } from "./types";
+const MUSIC_TRACK_NAMES = ["Starlight Drift", "Nebula Echoes", "Supernova Pulse"];
+
+import { PhysicsBody, Particle, GameStats, GameMode, FloatingPopup } from "./types";
 import { 
   CELESTIAL_BODIES, 
   getCelestialConfig,
+  getStageForScore,
+  getNextStage,
+  TOTAL_LEVELS,
   CONTAINER_WIDTH, 
   CONTAINER_HEIGHT, 
   DANGER_ZONE_Y, 
   GAME_OVER_TIME_LIMIT, 
-  MAX_DROP_LEVEL 
+  MAX_DROP_LEVEL,
+  BLITZ_DURATION_MS
 } from "./constants";
 import { 
   createPhysicsBody, 
@@ -43,14 +57,23 @@ import { ProgressionLegend } from "./components/ProgressionLegend";
 import { HowToPlay } from "./components/HowToPlay";
 import { HighScoresModal } from "./components/HighScoresModal";
 import { SettingsModal } from "./components/SettingsModal";
+import { CosmicSoundboardModal } from "./components/CosmicSoundboardModal";
+import { CosmicScene3D } from "./components/CosmicScene3D";
 import { DailyMissionCard } from "./components/DailyMissionCard";
 
 export default function App() {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Game flow states
+  // Game flow & mode states
   const [hasStarted, setHasStarted] = useState(false);
+  const [gameMode, setGameMode] = useState<GameMode>("classic");
+  const gameModeRef = useRef<GameMode>("classic");
+  const [blitzTimeLeftMs, setBlitzTimeLeftMs] = useState(BLITZ_DURATION_MS);
+  const blitzTimeLeftRef = useRef(BLITZ_DURATION_MS);
+  const lastBlitzSecRef = useRef(Math.ceil(BLITZ_DURATION_MS / 1000));
+  const [gameOverReason, setGameOverReason] = useState<"danger" | "time" | null>(null);
+  const [confirmPauseRestart, setConfirmPauseRestart] = useState(false);
   const [noPossibleMoves, setNoPossibleMoves] = useState(false);
+  useEffect(() => { gameModeRef.current = gameMode; }, [gameMode]);
   const [stats, setStats] = useState<GameStats>({
     score: 0,
     highScore: 0,
@@ -67,43 +90,154 @@ export default function App() {
   // Highscore, combo, and floating text tracking refs
   const initialHighScoreRef = useRef(0);
   const comboRef = useRef({ count: 0, lastTime: 0 });
-  const floatingTextsRef = useRef<{
-    x: number;
-    y: number;
-    text: string;
-    color: string;
-    alpha: number;
-    life: number;
-    fontSize: number;
-    multiplier?: number;
-  }[]>([]);
+  const floatingTextsRef = useRef<FloatingPopup[]>([]);
   const statsRef = useRef(stats);
+  const timeRemainingRef = useRef(GAME_OVER_TIME_LIMIT);
 
   useEffect(() => {
     statsRef.current = stats;
+    timeRemainingRef.current = stats.timeRemainingBeforeGameOver;
   }, [stats]);
   
   // Game control variables
   const [currentHeldLevel, setCurrentHeldLevel] = useState(0);
   const [nextHeldLevel, setNextHeldLevel] = useState(1);
+  const [holdLevel, setHoldLevel] = useState<number | null>(null);
+  const [canSwap, setCanSwap] = useState(true);
   const [previewX, setPreviewX] = useState(CONTAINER_WIDTH / 2);
   const [isHolding, setIsHolding] = useState(true);
   const [dropCooldown, setDropCooldown] = useState(false);
-  const [isDragging, setIsDragging] = useState(false);
 
-  // Sidebar interactive legend states
+  // Synced refs for zero-teardown game loop
+  const previewXRef = useRef(previewX);
+  const currentHeldLevelRef = useRef(currentHeldLevel);
+  const nextHeldLevelRef = useRef(nextHeldLevel);
+  const holdLevelRef = useRef(holdLevel);
+  const canSwapRef = useRef(canSwap);
+  const isHoldingRef = useRef(isHolding);
+  const dropCooldownRef = useRef(dropCooldown);
+  const dropTimeoutRef = useRef<number | null>(null);
+  const dangerRescueArmedRef = useRef(false);
+  const lastRescueTimeRef = useRef(0);
+  const dangerRescueFlashRef = useRef(0);
+  const isTouchDraggingRef = useRef(false);
+  const replayCompletedRef = useRef(false);
+
+  useEffect(() => { previewXRef.current = previewX; }, [previewX]);
+  useEffect(() => { currentHeldLevelRef.current = currentHeldLevel; }, [currentHeldLevel]);
+  useEffect(() => { nextHeldLevelRef.current = nextHeldLevel; }, [nextHeldLevel]);
+  useEffect(() => { holdLevelRef.current = holdLevel; }, [holdLevel]);
+  useEffect(() => { canSwapRef.current = canSwap; }, [canSwap]);
+  useEffect(() => { isHoldingRef.current = isHolding; }, [isHolding]);
+  useEffect(() => { dropCooldownRef.current = dropCooldown; }, [dropCooldown]);
+
+  // Sidebar interactive legend & permanent Planet Pedia discovery state
   const [highestLevelMerged, setHighestLevelMerged] = useState(0);
+  const [discoveredMaxLevel, setDiscoveredMaxLevel] = useState(() => {
+    try {
+      const saved = localStorage.getItem("cosmic_pedia_max_level");
+      const parsed = saved ? parseInt(saved, 10) : 0;
+      return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  });
   const [highlightedInspectLevel, setHighlightedInspectLevel] = useState(0);
+  const [sidebarTab, setSidebarTab] = useState<"mission" | "cycle">("mission");
+  const highestLevelMergedRef = useRef(highestLevelMerged);
+  const discoveredMaxLevelRef = useRef(discoveredMaxLevel);
+  useEffect(() => { highestLevelMergedRef.current = highestLevelMerged; }, [highestLevelMerged]);
+  useEffect(() => { discoveredMaxLevelRef.current = discoveredMaxLevel; }, [discoveredMaxLevel]);
 
-  // Cooldowns and shake triggers
+  // Cooldowns and shake triggers (ref-backed to avoid per-frame React re-renders)
   const [shakeCooldown, setShakeCooldown] = useState(0); // in frames
-  const [canvasShakeAmt, setCanvasShakeAmt] = useState(0);
+  const shakeCooldownRef = useRef(0);
+  const lastShakeSecRef = useRef(0);
+  const canvasShakeRef = useRef(0);
 
   // Modals / Overlays
   const [isHelpOpen, setIsHelpOpen] = useState(false);
   const [isHighScoresOpen, setIsHighScoresOpen] = useState(false);
   const [volume, setVolume] = useState(() => CosmicAudio.getVolume());
   const [toasts, setToasts] = useState<{ id: string; title: string; description: string; icon: string }[]>([]);
+
+  // Background Music Soundscape states
+  const [musicTrack, setMusicTrack] = useState(() => CosmicAudio.getMusicTrack());
+  const [musicVolume, setMusicVolume] = useState(40);
+  const [isMusicMuted, setIsMusicMuted] = useState(() => CosmicAudio.getMusicMuted());
+  const [autoCycleMusic, setAutoCycleMusic] = useState(() => {
+    try {
+      const saved = localStorage.getItem("cosmic_auto_cycle_music");
+      return saved === null ? true : saved === "true";
+    } catch {
+      return true;
+    }
+  });
+
+  // Cosmic Consecutive Days Tracker State
+  const [consecutiveDays, setConsecutiveDays] = useState(1);
+  const [streakBonusPercent, setStreakBonusPercent] = useState(5);
+  const streakBonusPercentRef = useRef(5);
+  useEffect(() => { streakBonusPercentRef.current = streakBonusPercent; }, [streakBonusPercent]);
+
+  // Game Run Start Timestamp Ref (for Orbital Advice 30s timer & Replay recording)
+  const gameStartTimestampRef = useRef<number>(Date.now());
+  const [adviceElapsedSeconds, setAdviceElapsedSeconds] = useState(0);
+
+  // Replay System Refs & States
+  const recordedDropsRef = useRef<{ offsetMs: number; x: number; level: number }[]>([]);
+  const [lastRunDrops, setLastRunDrops] = useState<{ offsetMs: number; x: number; level: number }[]>([]);
+  const lastRunDropsRef = useRef<{ offsetMs: number; x: number; level: number }[]>([]);
+  const [isReplaying, setIsReplaying] = useState(false);
+  const [replayCompleted, setReplayCompleted] = useState(false);
+  const isReplayingRef = useRef(isReplaying);
+  const replayIndexRef = useRef(0);
+  const replayStartMsRef = useRef(0);
+  useEffect(() => { isReplayingRef.current = isReplaying; }, [isReplaying]);
+  useEffect(() => { lastRunDropsRef.current = lastRunDrops; }, [lastRunDrops]);
+
+  // Floating top-right recent merge combos streak tracking (displays last 3)
+  const [recentCombos, setRecentCombos] = useState<{
+    id: string;
+    count: number;
+    multiplier: number;
+    scoreGain: number;
+    levelName: string;
+    timestamp: number;
+  }[]>([]);
+
+  // Heat Meter State (0 to 100) & Ref (throttled state updates)
+  const [heatMeter, setHeatMeter] = useState(0);
+  const heatMeterRef = useRef(0);
+  const lastHeatDisplayedRef = useRef(0);
+
+  // Camera Pan Ref (Smooth Center-of-Mass Tracking)
+  const cameraPanRef = useRef({ x: 0, y: 0 });
+
+  // Black Hole Singularity Event Ref
+  const blackHoleEventRef = useRef<{
+    active: boolean;
+    x: number;
+    y: number;
+    timer: number;
+    maxTimer: number;
+    absorbedCount: number;
+  } | null>(null);
+
+  // Solar Flare Event State & Refs
+  const [solarFlareActive, setSolarFlareActive] = useState(false);
+  const solarFlareActiveRef = useRef(false);
+  const solarFlareTimerRef = useRef(0);
+  const solarFlareCooldownRef = useRef(600); // initial grace period before solar flare
+
+  useEffect(() => {
+    if (recentCombos.length === 0) return;
+    const interval = setInterval(() => {
+      const now = Date.now();
+      setRecentCombos(prev => prev.filter(c => now - c.timestamp < 3500));
+    }, 500);
+    return () => clearInterval(interval);
+  }, [recentCombos.length]);
 
   // Pause state and Ref to sync with high-frequency game loop
   const [isPaused, setIsPaused] = useState(false);
@@ -113,46 +247,300 @@ export default function App() {
   }, [isPaused]);
 
   const togglePause = () => {
-    if (stats.isGameOver || !hasStarted) return;
+    if (statsRef.current.isGameOver || !hasStarted) return;
     setIsPaused(p => !p);
   };
 
-  // Particle Trail Settings
+  // 55-Level Escalating Difficulty Stage
+  const currentStage = getStageForScore(
+    stats.score,
+    Math.max(discoveredMaxLevel, highestLevelMerged)
+  );
+  const nextStage = getNextStage(currentStage.stage);
+  const stageRef = useRef(currentStage);
+  const stageAccentColorRef = useRef(currentStage.accentColor);
+  const prevStageNumRef = useRef(currentStage.stage);
+
+  useEffect(() => {
+    stageRef.current = currentStage;
+    stageAccentColorRef.current = currentStage.accentColor;
+    if (hasStarted && !isReplaying && currentStage.stage > prevStageNumRef.current) {
+      prevStageNumRef.current = currentStage.stage;
+      CosmicAudio.playRescueChime();
+      pushToast(
+        `Stage ${currentStage.stage} Reached`,
+        `${currentStage.sector} · ${currentStage.scoreMultiplier.toFixed(2)}x bonus & ${(currentStage.gravity / 0.28).toFixed(2)}G gravity.`,
+        "Sparkles",
+        3800
+      );
+    } else if (!hasStarted || currentStage.stage < prevStageNumRef.current) {
+      prevStageNumRef.current = currentStage.stage;
+    }
+  }, [currentStage.stage, hasStarted, isReplaying]);
+
+  // Particle Trail Settings (gracefully migrating legacy IDs)
   const [particleAesthetic, setParticleAesthetic] = useState(() => {
     try {
       const stored = localStorage.getItem("cosmic_particle_aesthetic");
-      return stored || "nebula_dust";
-    } catch (e) {
+      if (stored === "neon_fire") return "starfire_trails";
+      if (stored === "sparkling_crystals") return "quantum_sparkles";
+      if (stored === "nebula_dust" || stored === "quantum_sparkles" || stored === "starfire_trails") {
+        return stored;
+      }
+      return "nebula_dust";
+    } catch {
       return "nebula_dust";
     }
   });
+  const particleAestheticRef = useRef(particleAesthetic);
+  useEffect(() => {
+    particleAestheticRef.current = particleAesthetic;
+  }, [particleAesthetic]);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isSoundboardOpen, setIsSoundboardOpen] = useState(false);
 
   const handleParticleAestheticChange = (aesthetic: string) => {
     setParticleAesthetic(aesthetic);
     try {
       localStorage.setItem("cosmic_particle_aesthetic", aesthetic);
-    } catch (e) {}
+    } catch {}
   };
 
-  // Keyboard shortcut for pausing (Escape or 'P')
+  // Music handlers
+  const handleMusicTrackChange = (track: number) => {
+    const wrapped = ((track % MUSIC_TRACK_NAMES.length) + MUSIC_TRACK_NAMES.length) % MUSIC_TRACK_NAMES.length;
+    setMusicTrack(wrapped);
+    CosmicAudio.setMusicTrack(wrapped);
+  };
+
+  const handleSkipTrack = () => {
+    CosmicAudio.init();
+    handleMusicTrackChange(musicTrack + 1);
+  };
+
+  const handleMusicVolumeChange = (volPercent: number) => {
+    setMusicVolume(volPercent);
+    CosmicAudio.setMusicVolume(volPercent);
+  };
+
+  const handleToggleMusicMute = () => {
+    const muted = CosmicAudio.toggleMusicMute();
+    setIsMusicMuted(muted);
+  };
+
+  const handleToggleAutoCycleMusic = () => {
+    setAutoCycleMusic(prev => {
+      const next = !prev;
+      try {
+        localStorage.setItem("cosmic_auto_cycle_music", String(next));
+      } catch {}
+      return next;
+    });
+  };
+
+  // Auto-cycle the 3 deep space soundscapes every 90s during active play
+  useEffect(() => {
+    if (!hasStarted || isPaused || stats.isGameOver || !autoCycleMusic || isMusicMuted || volume === 0) return;
+    const interval = setInterval(() => {
+      setMusicTrack(prev => {
+        const next = (prev + 1) % MUSIC_TRACK_NAMES.length;
+        CosmicAudio.setMusicTrack(next);
+        return next;
+      });
+    }, 90000);
+    return () => clearInterval(interval);
+  }, [hasStarted, isPaused, stats.isGameOver, autoCycleMusic, isMusicMuted, volume]);
+
+  // Calculate Cosmic Consecutive Days Streak on Mount
+  useEffect(() => {
+    const todayStr = new Date().toISOString().split('T')[0];
+    let streak = 1;
+    try {
+      const stored = localStorage.getItem("cosmic_consecutive_days");
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        const lastDate = parsed.lastDate;
+        if (lastDate === todayStr) {
+          streak = parsed.streakCount || 1;
+        } else {
+          const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
+          if (lastDate === yesterday) {
+            streak = (parsed.streakCount || 0) + 1;
+          } else {
+            streak = 1;
+          }
+        }
+      }
+      localStorage.setItem("cosmic_consecutive_days", JSON.stringify({ lastDate: todayStr, streakCount: streak }));
+    } catch (e) {}
+    setConsecutiveDays(streak);
+    setStreakBonusPercent(Math.min(50, streak * 5)); // +5% bonus per day, max 50%
+  }, []);
+
+  // Update Orbital Advice Timer (tracks first 30s of play)
+  useEffect(() => {
+    if (!hasStarted || stats.isGameOver || isPaused || isReplaying) return;
+    const interval = setInterval(() => {
+      const elapsed = Math.floor((Date.now() - gameStartTimestampRef.current) / 1000);
+      setAdviceElapsedSeconds(elapsed);
+    }, 500);
+    return () => clearInterval(interval);
+  }, [hasStarted, stats.isGameOver, isPaused, isReplaying]);
+
+  // Replay Last Run Handlers
+  const startReplay = () => {
+    const dropsToReplay = lastRunDropsRef.current.length > 0 ? lastRunDropsRef.current : recordedDropsRef.current;
+    if (dropsToReplay.length === 0) return;
+    if (dropTimeoutRef.current !== null) {
+      window.clearTimeout(dropTimeoutRef.current);
+      dropTimeoutRef.current = null;
+    }
+    setLastRunDrops([...dropsToReplay]);
+    lastRunDropsRef.current = [...dropsToReplay];
+    setIsReplaying(true);
+    setReplayCompleted(false);
+    replayCompletedRef.current = false;
+    isReplayingRef.current = true;
+    setIsPaused(false);
+    bodiesRef.current = [];
+    particlesRef.current = [];
+    floatingTextsRef.current = [];
+    blackHoleEventRef.current = null;
+    solarFlareActiveRef.current = false;
+    setSolarFlareActive(false);
+    heatMeterRef.current = 0;
+    lastHeatDisplayedRef.current = 0;
+    setHeatMeter(0);
+    shakeCooldownRef.current = 0;
+    lastShakeSecRef.current = 0;
+    setShakeCooldown(0);
+    canvasShakeRef.current = 0;
+    cameraPanRef.current = { x: 0, y: 0 };
+    replayIndexRef.current = 0;
+    replayStartMsRef.current = Date.now();
+    dangerRescueArmedRef.current = false;
+    dangerRescueFlashRef.current = 0;
+    setStats({
+      score: 0,
+      highScore: statsRef.current.highScore,
+      mergesCount: 0,
+      lastMergedName: "REPLAY MODE",
+      isGameOver: false,
+      timeRemainingBeforeGameOver: GAME_OVER_TIME_LIMIT,
+    });
+    setHighestLevelMerged(0);
+    setHighlightedInspectLevel(0);
+    CosmicAudio.playMergePop(5);
+  };
+
+  const stopReplay = () => {
+    setIsReplaying(false);
+    setReplayCompleted(false);
+    replayCompletedRef.current = false;
+    isReplayingRef.current = false;
+    restartGame();
+  };
+
+  // Hold-to-Swap handler (swap current held sphere with reserve slot once per drop cycle)
+  const handleSwapSphere = () => {
+    if (
+      !hasStarted ||
+      statsRef.current.isGameOver ||
+      isPausedRef.current ||
+      isReplayingRef.current ||
+      !canSwapRef.current ||
+      !isHoldingRef.current ||
+      dropCooldownRef.current
+    ) {
+      return;
+    }
+
+    const current = currentHeldLevelRef.current;
+    const held = holdLevelRef.current;
+    let nextActive: number;
+
+    if (held === null) {
+      // First stow: move current into hold, promote next
+      nextActive = nextHeldLevelRef.current;
+      const rolled = Math.floor(Math.random() * (MAX_DROP_LEVEL + 1));
+      setHoldLevel(current);
+      holdLevelRef.current = current;
+      setCurrentHeldLevel(nextActive);
+      currentHeldLevelRef.current = nextActive;
+      setNextHeldLevel(rolled);
+      nextHeldLevelRef.current = rolled;
+    } else {
+      // Swap current and hold
+      nextActive = held;
+      setHoldLevel(current);
+      holdLevelRef.current = current;
+      setCurrentHeldLevel(nextActive);
+      currentHeldLevelRef.current = nextActive;
+    }
+
+    // Re-clamp previewX to new sphere radius
+    const newRad = getCelestialConfig(nextActive).radius;
+    const clampedX = Math.max(newRad + 12, Math.min(CONTAINER_WIDTH - newRad - 12, previewXRef.current));
+    previewXRef.current = clampedX;
+    setPreviewX(clampedX);
+
+    setCanSwap(false);
+    canSwapRef.current = false;
+    CosmicAudio.playSwapChime();
+  };
+
+  // Keyboard controls: Arrows/AD aim, Space/Enter drop, C/Shift swap, P/Esc pause or close modal
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Don't intercept when focusing inputs (if any)
       if (document.activeElement?.tagName === "INPUT" || document.activeElement?.tagName === "TEXTAREA") {
         return;
       }
-      if (e.key === "Escape" || e.key === "p" || e.key === "P") {
+      if (e.key === "Escape") {
+        if (isSettingsOpen) { setIsSettingsOpen(false); return; }
+        if (isHelpOpen) { setIsHelpOpen(false); return; }
+        if (isHighScoresOpen) { setIsHighScoresOpen(false); return; }
         e.preventDefault();
         togglePause();
+        return;
+      }
+      if (e.key === "p" || e.key === "P") {
+        e.preventDefault();
+        togglePause();
+        return;
+      }
+      if (!hasStarted || isPausedRef.current || statsRef.current.isGameOver || isReplayingRef.current) return;
+      if (isSettingsOpen || isHelpOpen || isHighScoresOpen) return;
+
+      if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") {
+        e.preventDefault();
+        const rad = getCelestialConfig(currentHeldLevelRef.current).radius;
+        const nextX = Math.max(rad + 12, previewXRef.current - 18);
+        previewXRef.current = nextX;
+        setPreviewX(nextX);
+      } else if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") {
+        e.preventDefault();
+        const rad = getCelestialConfig(currentHeldLevelRef.current).radius;
+        const nextX = Math.min(CONTAINER_WIDTH - rad - 12, previewXRef.current + 18);
+        previewXRef.current = nextX;
+        setPreviewX(nextX);
+      } else if (e.key === " " || e.key === "Enter") {
+        e.preventDefault();
+        handleDropRelease();
+      } else if (e.key === "c" || e.key === "C" || e.key === "Shift") {
+        e.preventDefault();
+        handleSwapSphere();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [hasStarted, stats.isGameOver, isPaused]);
+  }, [hasStarted, isSettingsOpen, isHelpOpen, isHighScoresOpen]);
 
-  // Daily Mission Systems
+  // Daily Mission Systems (ref-synced so game loop reads pure state without nested setters)
   const [dailyMission, setDailyMission] = useState<any>(null);
+  const dailyMissionRef = useRef<any>(null);
+  useEffect(() => {
+    dailyMissionRef.current = dailyMission;
+  }, [dailyMission]);
 
   const getDailyMissionForToday = () => {
     const todayStr = new Date().toISOString().split('T')[0]; // YYYY-MM-DD
@@ -214,67 +602,57 @@ export default function App() {
     };
   };
 
+  const pushToast = (title: string, description: string, icon: string, durationMs = 4500) => {
+    const toastId = Math.random().toString(36).slice(2);
+    setToasts(prev => [...prev, { id: toastId, title, description, icon }]);
+    window.setTimeout(() => {
+      setToasts(prev => prev.filter(t => t.id !== toastId));
+    }, durationMs);
+  };
+
   const updateDailyMissionProgress = (type: string, value: number, details?: { level?: number }) => {
-    setDailyMission((prev: any) => {
-      if (!prev || prev.isCompleted) return prev;
-      
-      let matched = false;
-      if (prev.goalType === type) {
-        if (type === 'specific_level_merge') {
-          if (details?.level === prev.level) {
-            matched = true;
-          }
-        } else {
-          matched = true;
+    const prev = dailyMissionRef.current;
+    if (!prev || prev.isCompleted) return;
+
+    let matched = false;
+    if (prev.goalType === type) {
+      if (type === "specific_level_merge") {
+        matched = details?.level === prev.level;
+      } else {
+        matched = true;
+      }
+    }
+    if (!matched) return;
+
+    const nextVal = Math.min(prev.targetValue, prev.currentValue + value);
+    const completed = nextVal >= prev.targetValue;
+    const updated = { ...prev, currentValue: nextVal, isCompleted: completed };
+    dailyMissionRef.current = updated;
+    setDailyMission(updated);
+
+    try {
+      localStorage.setItem("cosmic_daily_mission", JSON.stringify(updated));
+    } catch (e) {}
+
+    if (completed) {
+      pushToast(
+        "DAILY MISSION COMPLETE!",
+        `Completed "${prev.description}". Bonus +${prev.scoreBonus} pts & ${prev.multiplier}x multiplier active!`,
+        "Trophy",
+        5500
+      );
+      setStats(p => {
+        const nextScore = p.score + prev.scoreBonus;
+        const nextHighScore = Math.max(p.highScore, nextScore);
+        if (nextHighScore > p.highScore) {
+          try {
+            localStorage.setItem("cosmic_merger_highscore", nextHighScore.toString());
+          } catch {}
         }
-      }
-
-      if (!matched) return prev;
-
-      const nextVal = Math.min(prev.targetValue, prev.currentValue + value);
-      const completed = nextVal >= prev.targetValue;
-      
-      const updated = {
-        ...prev,
-        currentValue: nextVal,
-        isCompleted: completed
-      };
-
-      try {
-        localStorage.setItem("cosmic_daily_mission", JSON.stringify(updated));
-      } catch (e) {}
-
-      if (completed && !prev.isCompleted) {
-        // Trigger a gorgeous toast to celebrate the completion!
-        const toastId = Math.random().toString();
-        setToasts(prevToasts => [...prevToasts, {
-          id: toastId,
-          title: "DAILY MISSION COMPLETE! 🎉",
-          description: `Completed "${prev.description}". Active score multiplier ${prev.multiplier}x is now unlocked!`,
-          icon: "Trophy"
-        }]);
-
-        // Award bonus score!
-        setStats(p => {
-          const nextScore = p.score + prev.scoreBonus;
-          const nextHighScore = Math.max(p.highScore, nextScore);
-          return {
-            ...p,
-            score: nextScore,
-            highScore: nextHighScore
-          };
-        });
-
-        // Play positive chime!
-        CosmicAudio.playMergePop(9);
-
-        setTimeout(() => {
-          setToasts(prevToasts => prevToasts.filter(t => t.id !== toastId));
-        }, 6000);
-      }
-
-      return updated;
-    });
+        return { ...p, score: nextScore, highScore: nextHighScore };
+      });
+      CosmicAudio.playMergePop(9);
+    }
   };
 
   // Autosave and Session Recovery states
@@ -328,29 +706,53 @@ export default function App() {
 
         if (parsed.highestLevelMerged !== undefined) {
           setHighestLevelMerged(parsed.highestLevelMerged);
+          highestLevelMergedRef.current = parsed.highestLevelMerged;
           setHighlightedInspectLevel(parsed.highestLevelMerged);
+          if (parsed.highestLevelMerged > discoveredMaxLevelRef.current) {
+            discoveredMaxLevelRef.current = parsed.highestLevelMerged;
+            setDiscoveredMaxLevel(parsed.highestLevelMerged);
+            try {
+              localStorage.setItem("cosmic_pedia_max_level", String(parsed.highestLevelMerged));
+            } catch {}
+          }
         }
         if (parsed.currentHeldLevel !== undefined) {
           setCurrentHeldLevel(parsed.currentHeldLevel);
+          currentHeldLevelRef.current = parsed.currentHeldLevel;
         }
         if (parsed.nextHeldLevel !== undefined) {
           setNextHeldLevel(parsed.nextHeldLevel);
+          nextHeldLevelRef.current = parsed.nextHeldLevel;
         }
+        if (parsed.holdLevel !== undefined) {
+          setHoldLevel(parsed.holdLevel);
+          holdLevelRef.current = parsed.holdLevel;
+        }
+        const restoredMode: GameMode =
+          parsed.gameMode === "zen" || parsed.gameMode === "blitz" ? parsed.gameMode : "classic";
+        setGameMode(restoredMode);
+        gameModeRef.current = restoredMode;
+        const restoredBlitz =
+          typeof parsed.blitzTimeLeftMs === "number" ? Math.max(0, parsed.blitzTimeLeftMs) : BLITZ_DURATION_MS;
+        setBlitzTimeLeftMs(restoredBlitz);
+        blitzTimeLeftRef.current = restoredBlitz;
+        lastBlitzSecRef.current = Math.ceil(restoredBlitz / 1000);
+        setGameOverReason(null);
 
-        // Set game state active
+        gameStartTimestampRef.current = Date.now();
+        setAdviceElapsedSeconds(0);
+        setIsReplaying(false);
+        isReplayingRef.current = false;
+        setCanSwap(true);
+        canSwapRef.current = true;
         setHasStarted(true);
 
-        // Spawn visual confirmation toast
-        const toastId = Math.random().toString();
-        setToasts(t => [...t, {
-          id: toastId,
-          title: "NEBULA STATE RESTORED 💫",
-          description: `Successfully synchronized and restored celestial coordinates with mass score of ${parsed.score.toLocaleString()}!`,
-          icon: "Shield"
-        }]);
-        setTimeout(() => {
-          setToasts(t => t.filter(x => x.id !== toastId));
-        }, 5000);
+        pushToast(
+          "Session Restored",
+          `Resumed your saved jar with a score of ${(parsed.score ?? 0).toLocaleString()}.`,
+          "Shield",
+          4500
+        );
       }
     } catch (e) {
       console.error("Autosave state restore failed", e);
@@ -397,9 +799,10 @@ export default function App() {
 
   // Save game state periodically to survive accidental reloads
   useEffect(() => {
-    if (!hasStarted || stats.isGameOver) return;
+    if (!hasStarted || stats.isGameOver || isReplaying) return;
 
     const interval = setInterval(() => {
+      if (bodiesRef.current.length === 0) return;
       const serializableBodies = bodiesRef.current.map(b => ({
         id: b.id,
         x: b.x,
@@ -423,6 +826,9 @@ export default function App() {
         highestLevelMerged,
         currentHeldLevel,
         nextHeldLevel,
+        holdLevel,
+        gameMode,
+        blitzTimeLeftMs: blitzTimeLeftRef.current,
         timeRemainingBeforeGameOver: stats.timeRemainingBeforeGameOver,
         timestamp: Date.now()
       };
@@ -435,7 +841,7 @@ export default function App() {
     }, 2500);
 
     return () => clearInterval(interval);
-  }, [hasStarted, stats.score, stats.mergesCount, stats.lastMergedName, stats.isGameOver, highestLevelMerged, currentHeldLevel, nextHeldLevel, stats.timeRemainingBeforeGameOver]);
+  }, [hasStarted, stats.score, stats.mergesCount, stats.lastMergedName, stats.isGameOver, isReplaying, highestLevelMerged, currentHeldLevel, nextHeldLevel, holdLevel, gameMode, stats.timeRemainingBeforeGameOver]);
 
   // Load High Score from localStorage on Mount
   useEffect(() => {
@@ -451,35 +857,165 @@ export default function App() {
     }
   }, []);
 
-  // Initialize and run game loop
+  // Initialize and run fixed-timestep (60Hz) game loop so physics matches across 60/120/144Hz monitors
   useEffect(() => {
     if (!hasStarted) return;
 
     let animFrame: number;
     let warningPulseTime = 0;
+    const FIXED_DT = 1000 / 60;
+    let lastFrameMs = performance.now();
+    let accumulator = 0;
 
-    const gameLoop = () => {
-      const canvas = canvasRef.current;
-      if (!canvas) {
-        animFrame = requestAnimationFrame(gameLoop);
-        return;
-      }
-      const ctx = canvas.getContext("2d");
-      if (!ctx) {
-        animFrame = requestAnimationFrame(gameLoop);
-        return;
-      }
+    const gameLoop = (nowMs: number) => {
+      const rawDelta = Math.min(50, Math.max(0, nowMs - lastFrameMs));
+      lastFrameMs = nowMs;
 
-      // ----------------------------------------------------
-      // 1. UPDATE STATES & PHYSICS
-      // ----------------------------------------------------
       if (!isPausedRef.current) {
-        // Tick Cooldowns
-        if (shakeCooldown > 0) {
-          setShakeCooldown(prev => prev - 1);
+        accumulator = Math.min(FIXED_DT * 3, accumulator + rawDelta);
+      } else {
+        accumulator = 0;
+      }
+
+      // ----------------------------------------------------
+      // 1. UPDATE STATES & PHYSICS (Fixed 60Hz steps)
+      // ----------------------------------------------------
+      while (accumulator >= FIXED_DT) {
+        accumulator -= FIXED_DT;
+
+        // Blitz Mode Countdown Timer
+        if (
+          gameModeRef.current === "blitz" &&
+          !statsRef.current.isGameOver &&
+          !isReplayingRef.current
+        ) {
+          blitzTimeLeftRef.current = Math.max(0, blitzTimeLeftRef.current - FIXED_DT);
+          const sec = Math.ceil(blitzTimeLeftRef.current / 1000);
+          if (sec !== lastBlitzSecRef.current || blitzTimeLeftRef.current === 0) {
+            lastBlitzSecRef.current = sec;
+            setBlitzTimeLeftMs(blitzTimeLeftRef.current);
+          }
+          if (blitzTimeLeftRef.current === 0) {
+            statsRef.current = {
+              ...statsRef.current,
+              isGameOver: true,
+              timeRemainingBeforeGameOver: GAME_OVER_TIME_LIMIT,
+            };
+            CosmicAudio.playSupernova();
+            setGameOverReason("time");
+            if (recordedDropsRef.current.length > 0) {
+              const savedRun = [...recordedDropsRef.current];
+              lastRunDropsRef.current = savedRun;
+              setLastRunDrops(savedRun);
+            }
+            clearAutosave();
+            setStats(prev => ({
+              ...prev,
+              isGameOver: true,
+              timeRemainingBeforeGameOver: GAME_OVER_TIME_LIMIT,
+            }));
+          }
         }
-        if (canvasShakeAmt > 0) {
-          setCanvasShakeAmt(prev => Math.max(0, prev - 0.5));
+
+        // Tick Cooldowns (throttled state update only when displayed second changes)
+        if (shakeCooldownRef.current > 0) {
+          shakeCooldownRef.current = Math.max(0, shakeCooldownRef.current - 1);
+          const displaySec = Math.ceil(shakeCooldownRef.current / 60);
+          if (displaySec !== lastShakeSecRef.current || shakeCooldownRef.current === 0) {
+            lastShakeSecRef.current = displaySec;
+            setShakeCooldown(shakeCooldownRef.current);
+          }
+        }
+        if (canvasShakeRef.current > 0) {
+          canvasShakeRef.current = Math.max(0, canvasShakeRef.current - 0.55);
+        }
+        if (dangerRescueFlashRef.current > 0) {
+          dangerRescueFlashRef.current -= 1;
+        }
+
+        // Camera Pan Calculation: Center of Mass
+        let totalMass = 0;
+        let sumX = 0;
+        let sumY = 0;
+        for (const b of bodiesRef.current) {
+          if (b.isGhost) continue;
+          totalMass += b.mass;
+          sumX += b.x * b.mass;
+          sumY += b.y * b.mass;
+        }
+        let targetPanX = 0;
+        let targetPanY = 0;
+        if (totalMass > 0) {
+          const comX = sumX / totalMass;
+          const comY = sumY / totalMass;
+          targetPanX = Math.min(18, Math.max(-18, (comX - CONTAINER_WIDTH / 2) * 0.12));
+          targetPanY = Math.min(22, Math.max(-22, (comY - CONTAINER_HEIGHT / 2) * 0.1));
+        }
+        cameraPanRef.current.x += (targetPanX - cameraPanRef.current.x) * 0.04;
+        cameraPanRef.current.y += (targetPanY - cameraPanRef.current.y) * 0.04;
+
+        // Natural decay of Heat Meter (ref-backed, throttled React update)
+        if (heatMeterRef.current > 0) {
+          heatMeterRef.current = Math.max(0, heatMeterRef.current - 0.12);
+          if (
+            Math.abs(heatMeterRef.current - lastHeatDisplayedRef.current) >= 1 ||
+            heatMeterRef.current === 0
+          ) {
+            lastHeatDisplayedRef.current = heatMeterRef.current;
+            setHeatMeter(heatMeterRef.current);
+          }
+        }
+
+        // Solar Flare Event Mechanics (base gravity & flare rate scale across all 55 stages)
+        const stageGravity = stageRef.current.gravity;
+        let currentGravity = stageGravity;
+        if (solarFlareActiveRef.current) {
+          solarFlareTimerRef.current -= 1;
+          currentGravity = stageGravity * 2.4; // Dramatic gravity surge during Solar Flare
+
+          // Spawn warm solar embers
+          if (Math.random() < 0.35) {
+            particlesRef.current.push({
+              x: Math.random() * CONTAINER_WIDTH,
+              y: Math.random() * CONTAINER_HEIGHT,
+              vx: (Math.random() - 0.5) * 1.5,
+              vy: Math.random() * 2.5 + 1.0,
+              color: "#f59e0b",
+              radius: Math.random() * 2.5 + 1.0,
+              alpha: 0.9,
+              life: 25,
+              maxLife: 25,
+              spin: Math.random() * Math.PI,
+              spinSpeed: 0.1,
+              isSpark: true,
+            });
+          }
+
+          if (solarFlareTimerRef.current <= 0) {
+            solarFlareActiveRef.current = false;
+            setSolarFlareActive(false);
+            solarFlareCooldownRef.current = Math.max(700, 1600 - stageRef.current.stage * 14);
+          }
+        } else {
+          if (solarFlareCooldownRef.current > 0) {
+            solarFlareCooldownRef.current -= 1;
+          } else if (
+            !statsRef.current.isGameOver &&
+            !isReplayingRef.current &&
+            bodiesRef.current.length >= 4 &&
+            Math.random() < stageRef.current.flareChance
+          ) {
+            solarFlareActiveRef.current = true;
+            setSolarFlareActive(true);
+            solarFlareTimerRef.current = 300; // 5 seconds
+            CosmicAudio.playSupernova();
+            pushToast(
+              "Solar Flare!",
+              `Gravity surged to ${(currentGravity * 2.4 / 0.28).toFixed(1)}G for 5 seconds.`,
+              "Zap",
+              4500
+            );
+          }
         }
 
         // Physics integration step
@@ -487,26 +1023,93 @@ export default function App() {
           bodiesRef.current,
           CONTAINER_WIDTH,
           CONTAINER_HEIGHT,
-          0.28,             // Gravity
-          0.988,            // Friction/Drag
-          0.32              // Restitution (elastic bounce)
+          currentGravity,
+          0.988,
+          0.32
         );
+
+        // Rare Black Hole Singularity Event Processing
+        if (blackHoleEventRef.current && blackHoleEventRef.current.active) {
+          const bh = blackHoleEventRef.current;
+          bh.timer -= 1;
+
+          for (const b of bodiesRef.current) {
+            if (b.isGhost || b.level >= 10) continue;
+            const dx = bh.x - b.x;
+            const dy = bh.y - b.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist > 1) {
+              const pullForce = (1 - Math.min(1, dist / 460)) * 1.65;
+              b.vx += (dx / dist) * pullForce;
+              b.vy += (dy / dist) * pullForce;
+            }
+            if (dist < 36) {
+              b.opacity = Math.max(0, (b.opacity ?? 1.0) - 0.25);
+              if (b.opacity <= 0) {
+                bh.absorbedCount += 1;
+                spawnMergeParticles(b.x, b.y, "#8b5cf6", particlesRef.current, 10, false);
+              }
+            }
+          }
+
+          bodiesRef.current = bodiesRef.current.filter(b => (b.opacity ?? 1.0) > 0);
+
+          if (bh.timer <= 0) {
+            bh.active = false;
+            CosmicAudio.playSupernova();
+            canvasShakeRef.current = 20.0;
+            const bonusPts = 25000 + bh.absorbedCount * 1000;
+
+            setStats(p => {
+              const nextScore = p.score + bonusPts;
+              const nextHighScore = Math.max(p.highScore, nextScore);
+              if (nextHighScore > p.highScore) {
+                try {
+                  localStorage.setItem("cosmic_merger_highscore", nextHighScore.toString());
+                } catch {}
+              }
+              return { ...p, score: nextScore, highScore: nextHighScore };
+            });
+
+            floatingTextsRef.current.push({
+              x: bh.x,
+              y: bh.y - 20,
+              text: `+${bonusPts.toLocaleString()} SINGULARITY BONUS!`,
+              color: "#a78bfa",
+              alpha: 1.0,
+              life: 60,
+              fontSize: 16,
+              multiplier: 1,
+            });
+
+            pushToast(
+              "Black Hole Collapsed",
+              `Absorbed ${bh.absorbedCount} bodies for +${bonusPts.toLocaleString()} bonus pts.`,
+              "Zap",
+              5500
+            );
+
+            blackHoleEventRef.current = null;
+          }
+        }
 
         // Handle Merges inside Collision Resolution
         const onBodiesMerge = (midX: number, midY: number, level: number, b1: PhysicsBody, b2: PhysicsBody) => {
           const nextLevel = level + 1;
           const config = getCelestialConfig(nextLevel);
-          const isSupernova = nextLevel === 10 && level === 9; // Black hole merger!
+          const isSupernova = nextLevel === 10 && level === 9;
 
-          // Create the newly fused larger body
-          const mergedBody = createPhysicsBody(midX, midY, nextLevel);
-          
-          // Retain aggregate kinetic momentum with a soft upward propulsion bounce
-          mergedBody.vx = (b1.vx + b2.vx) * 0.45;
-          mergedBody.vy = Math.min(-2, (b1.vy + b2.vy) * 0.4) - 1.5; // launch thrust upward
-          mergedBody.shakingTime = 16.0; // trigger birth spring animation
-
-          bodiesRef.current.push(mergedBody);
+          // Trigger Black Hole Singularity Event on level 10+ merge
+          if (nextLevel >= 10) {
+            blackHoleEventRef.current = {
+              active: true,
+              x: midX,
+              y: midY,
+              timer: 180,
+              maxTimer: 180,
+              absorbedCount: 0,
+            };
+          }
 
           // Combo calculations
           const nowMs = Date.now();
@@ -520,99 +1123,138 @@ export default function App() {
           }
           comboRef.current.lastTime = nowMs;
 
-          // Score formulation with exponential multiplier
+          // Boost Heat Meter synchronously so score reads updated value immediately
+          heatMeterRef.current = Math.min(100, heatMeterRef.current + (currentCombo > 1 ? 32 : 18));
+          lastHeatDisplayedRef.current = heatMeterRef.current;
+          setHeatMeter(heatMeterRef.current);
+
+          // Create the newly fused larger body clamped inside jar walls
+          const mergedBody = createPhysicsBody(midX, midY, nextLevel);
+          mergedBody.x = Math.max(mergedBody.radius, Math.min(CONTAINER_WIDTH - mergedBody.radius, midX));
+          mergedBody.y = Math.max(mergedBody.radius, Math.min(CONTAINER_HEIGHT - mergedBody.radius, midY));
+          mergedBody.vx = (b1.vx + b2.vx) * 0.45;
+          mergedBody.vy = Math.min(-2, (b1.vy + b2.vy) * 0.4) - 1.5;
+          mergedBody.shakingTime = 16.0;
+          bodiesRef.current.push(mergedBody);
+
+          // Score formulation with stage multiplier, combo multiplier, streak & Heat boost
           const baseScoreGain = (level + 1) * 15;
           const multiplier = parseFloat(Math.pow(1.5, currentCombo - 1).toFixed(1));
-          let finalScoreGain = Math.round(baseScoreGain * multiplier);
+          let finalScoreGain = Math.round(baseScoreGain * multiplier * stageRef.current.scoreMultiplier);
 
-          // Check if a completed daily mission is active to award score bonus multiplier
-          let hasMissionBonus = false;
-          let missionMultiplier = 1.0;
-          setDailyMission((prev: any) => {
-            if (prev && prev.isCompleted) {
-              hasMissionBonus = true;
-              missionMultiplier = prev.multiplier;
-            }
-            return prev;
-          });
+          // Apply Cosmic Consecutive Days streak bonus multiplier
+          const streakPct = streakBonusPercentRef.current;
+          if (streakPct > 0) {
+            finalScoreGain = Math.round(finalScoreGain * (1 + streakPct / 100));
+          }
 
+          // Apply Max Heat 2.0x Boost if heat meter is maxed
+          const isMaxHeat = heatMeterRef.current >= 100;
+          if (isMaxHeat) {
+            finalScoreGain = Math.round(finalScoreGain * 2.0);
+          }
+
+          // Check completed daily mission multiplier purely via ref
+          const currentMission = dailyMissionRef.current;
+          const hasMissionBonus = Boolean(currentMission && currentMission.isCompleted);
+          const missionMultiplier = hasMissionBonus ? currentMission.multiplier : 1.0;
           if (hasMissionBonus) {
             finalScoreGain = Math.round(finalScoreGain * missionMultiplier);
           }
 
-          // Custom visual theme color overrides
+          // Record recent combo streak for top-right feedback list
+          if (currentCombo >= 2) {
+            setRecentCombos(prev => [
+              {
+                id: Math.random().toString(36).slice(2),
+                count: currentCombo,
+                multiplier,
+                scoreGain: finalScoreGain,
+                levelName: config.name,
+                timestamp: Date.now(),
+              },
+              ...prev
+            ].slice(0, 3));
+          }
+
+          // Custom 3D particle trail color palettes
           let mergeColor = config.color;
           const aes = particleAestheticRef.current;
-          if (aes === "neon_fire") {
-            const fireColors = ["#ff3a00", "#ff6600", "#ff0077", "#ffaa00", "#ff2200"];
+          if (aes === "starfire_trails") {
+            const fireColors = ["#ff4d00", "#ff8800", "#ff1f6d", "#ffbe2e", "#ff3b1a"];
             mergeColor = fireColors[Math.floor(Math.random() * fireColors.length)];
-          } else if (aes === "sparkling_crystals") {
-            const crystalColors = ["#00f3ff", "#00ffd5", "#ffffff", "#c077ff", "#77e8ff"];
+          } else if (aes === "quantum_sparkles") {
+            const crystalColors = ["#00f3ff", "#4fffe8", "#ffffff", "#c084fc", "#7dd3fc"];
             mergeColor = crystalColors[Math.floor(Math.random() * crystalColors.length)];
           }
 
           // Spawn floating text with full details
           let floatingText = `+${finalScoreGain}`;
-          if (currentCombo > 1 && hasMissionBonus) {
-            floatingText = `+${finalScoreGain} (${multiplier}x Combo • ${missionMultiplier}x Mission!)`;
+          if (isMaxHeat) {
+            floatingText += ` (HYPER-HEAT 2.0x)`;
+          } else if (currentCombo > 1 && hasMissionBonus) {
+            floatingText = `+${finalScoreGain} (${multiplier}x · ${missionMultiplier}x)`;
           } else if (currentCombo > 1) {
-            floatingText = `+${finalScoreGain} (${multiplier}x Combo!)`;
+            floatingText = `+${finalScoreGain} (${multiplier}x)`;
           } else if (hasMissionBonus) {
-            floatingText = `+${finalScoreGain} (${missionMultiplier}x Mission!)`;
+            floatingText = `+${finalScoreGain} (${missionMultiplier}x Mission)`;
           }
 
           floatingTextsRef.current.push({
             x: midX,
             y: midY - 15,
             text: floatingText,
-            color: mergeColor,
+            color: isMaxHeat ? "#f59e0b" : mergeColor,
             alpha: 1.0,
             life: 45,
-            fontSize: currentCombo > 1 || hasMissionBonus ? 13 : 11,
+            fontSize: currentCombo > 1 || hasMissionBonus || isMaxHeat ? 13 : 11,
             multiplier: currentCombo,
           });
-          
+
           // Spawn glowing stardust explosions
           spawnMergeParticles(midX, midY, mergeColor, particlesRef.current, 24, isSupernova);
 
           // Trigger dynamic synthesized sound effects
           if (isSupernova) {
             CosmicAudio.playSupernova();
-            setCanvasShakeAmt(18.0); // massive screen shake
-            
+            canvasShakeRef.current = 18.0;
+
             // Cosmic cleanse: Eliminate all low level bodies (level <= 4)
             bodiesRef.current = bodiesRef.current.filter(b => {
               if (b.id === mergedBody.id) return true;
               if (b.level <= 4) {
                 spawnMergeParticles(b.x, b.y, getCelestialConfig(b.level).color, particlesRef.current, 6, false);
-                return false; // delete
+                return false;
               }
               return true;
             });
           } else {
             CosmicAudio.playMergePop(nextLevel);
-            setCanvasShakeAmt(4.5); // modest shockwave
+            canvasShakeRef.current = Math.max(canvasShakeRef.current, 4.5);
           }
 
-          // Update levels merged stats
-          setHighestLevelMerged(currentMax => {
-            const m = Math.max(currentMax, nextLevel);
-            setHighlightedInspectLevel(m);
-            return m;
-          });
+          // Update highest level merged cleanly & persist Planet Pedia permanently
+          if (nextLevel > highestLevelMergedRef.current) {
+            highestLevelMergedRef.current = nextLevel;
+            setHighestLevelMerged(nextLevel);
+            setHighlightedInspectLevel(nextLevel);
+          }
+          if (!isReplayingRef.current && nextLevel > discoveredMaxLevelRef.current) {
+            discoveredMaxLevelRef.current = nextLevel;
+            setDiscoveredMaxLevel(nextLevel);
+            try {
+              localStorage.setItem("cosmic_pedia_max_level", String(nextLevel));
+            } catch {}
+          }
 
           setStats(prev => {
             const nextScore = prev.score + finalScoreGain;
             const nextHighScore = Math.max(prev.highScore, nextScore);
-            
             if (nextHighScore > prev.highScore) {
               try {
                 localStorage.setItem("cosmic_merger_highscore", nextHighScore.toString());
-              } catch (e) {
-                // ignore storage errors
-              }
+              } catch (e) {}
             }
-
             return {
               ...prev,
               score: nextScore,
@@ -622,49 +1264,62 @@ export default function App() {
             };
           });
 
-          // Update daily mission progress inside merge using functional state (independent of external React states)
-          setDailyMission((prev: any) => {
-            if (!prev || prev.isCompleted) return prev;
-            let matched = false;
-            if (prev.goalType === 'specific_level_merge' && prev.level === level) {
-              matched = true;
-            } else if (prev.goalType === 'score_target') {
-              matched = true;
-            }
-
-            if (!matched) return prev;
-
-            const nextVal = Math.min(prev.targetValue, prev.currentValue + (prev.goalType === 'score_target' ? finalScoreGain : 1));
-            const completed = nextVal >= prev.targetValue;
-            const updated = { ...prev, currentValue: nextVal, isCompleted: completed };
-            try {
-              localStorage.setItem("cosmic_daily_mission", JSON.stringify(updated));
-            } catch (e) {}
-
-            if (completed && !prev.isCompleted) {
-              const toastId = Math.random().toString();
-              setToasts(t => [...t, {
-                id: toastId,
-                title: "DAILY MISSION COMPLETE! 🎉",
-                description: `Completed "${prev.description}". Active score multiplier ${prev.multiplier}x is now unlocked!`,
-                icon: "Trophy"
-              }]);
-              setStats(p => {
-                const nextScore = p.score + prev.scoreBonus;
-                const nextHighScore = Math.max(p.highScore, nextScore);
-                return { ...p, score: nextScore, highScore: nextHighScore };
-              });
-              CosmicAudio.playMergePop(9);
-              setTimeout(() => {
-                setToasts(t => t.filter(x => x.id !== toastId));
-              }, 6000);
-            }
-            return updated;
-          });
+          // Update daily mission progress purely (outside state updaters)
+          if (!isReplayingRef.current) {
+            updateDailyMissionProgress("specific_level_merge", 1, { level });
+            updateDailyMissionProgress("score_target", finalScoreGain);
+          }
         };
 
         // Resolve colliders and keep active ones
         bodiesRef.current = resolveCircleCollisions(bodiesRef.current, onBodiesMerge);
+
+        // Comet Trail Effect: Sparkles trailing newly dropped planets for 1 second
+        const nowTime = Date.now();
+        for (const b of bodiesRef.current) {
+          if (b.isGhost) continue;
+          const dropAge = nowTime - ((b as any).dropTime || 0);
+          if (dropAge < 1100 || (b.y < 380 && Math.abs(b.vy) > 0.4)) {
+            if (Math.random() < 0.65) {
+              const cfg = getCelestialConfig(b.level);
+              particlesRef.current.push({
+                x: b.x + (Math.random() - 0.5) * (b.radius * 0.7),
+                y: b.y - b.radius * 0.3,
+                vx: (Math.random() - 0.5) * 1.2,
+                vy: -Math.random() * 1.8 - 0.4,
+                color: cfg.glowColor || cfg.color,
+                radius: Math.random() * 2.5 + 1.2,
+                alpha: 0.9,
+                life: 22,
+                maxLife: 22,
+                spin: Math.random() * Math.PI * 2,
+                spinSpeed: 0.15,
+                isSpark: true,
+              });
+            }
+          }
+        }
+
+        // Replay Mode Automatic Drop Execution
+        if (isReplayingRef.current && lastRunDropsRef.current.length > 0) {
+          const drops = lastRunDropsRef.current;
+          const elapsedMs = Date.now() - replayStartMsRef.current;
+          while (
+            replayIndexRef.current < drops.length &&
+            elapsedMs >= drops[replayIndexRef.current].offsetMs
+          ) {
+            const dropData = drops[replayIndexRef.current];
+            const newBody = createPhysicsBody(dropData.x, 70, dropData.level);
+            (newBody as any).dropTime = Date.now();
+            bodiesRef.current.push(newBody);
+            CosmicAudio.playDropSwoosh();
+            replayIndexRef.current++;
+          }
+          if (replayIndexRef.current >= drops.length && !replayCompletedRef.current) {
+            replayCompletedRef.current = true;
+            setReplayCompleted(true);
+          }
+        }
 
         // Update and filter particles
         particlesRef.current = updateTrailAndMoveParticles(
@@ -673,10 +1328,10 @@ export default function App() {
           CONTAINER_HEIGHT
         );
 
-        // If neon fire, apply extra warmth upward float to active particles
-        if (particleAestheticRef.current === "neon_fire") {
+        // Starfire Trails get extra upward thermal buoyancy
+        if (particleAestheticRef.current === "starfire_trails") {
           for (const p of particlesRef.current) {
-            p.vy -= 0.05; // soft warmth upward drift
+            p.vy -= 0.055;
           }
         }
 
@@ -685,58 +1340,124 @@ export default function App() {
         const levels = nonGhostBodies.map(b => b.level);
         const hasIdentical = levels.length !== new Set(levels).size;
         const noMoves = nonGhostBodies.length >= 3 && !hasIdentical;
-        
-        setNoPossibleMoves(prev => {
-          if (prev !== noMoves) {
-            return noMoves;
-          }
-          return prev;
-        });
+
+        setNoPossibleMoves(prev => (prev !== noMoves ? noMoves : prev));
 
         // Check Danger zone violation
         let violatesDanger = false;
         for (const b of bodiesRef.current) {
           if (!b.isGhost && (b.y - b.radius) < DANGER_ZONE_Y) {
-            if (Math.abs(b.vy) < 0.4 && Math.abs(b.vx) < 0.4) {
+            if (Math.abs(b.vy) < 0.45 && Math.abs(b.vx) < 0.45) {
               violatesDanger = true;
               break;
             }
           }
         }
 
-        if (violatesDanger) {
-          warningPulseTime += 16.67;
-          if (Math.floor(warningPulseTime / 16.67) % 70 === 0) {
+        if (violatesDanger && gameModeRef.current !== "zen") {
+          warningPulseTime += FIXED_DT;
+          if (Math.floor(warningPulseTime / FIXED_DT) % 70 === 0) {
             CosmicAudio.playWarningBeep();
           }
 
-          setStats(prev => {
-            const remaining = Math.max(0, prev.timeRemainingBeforeGameOver - 16.67);
-            if (remaining === 0 && !prev.isGameOver) {
-              CosmicAudio.playSupernova();
-              return {
-                ...prev,
-                isGameOver: true,
-                timeRemainingBeforeGameOver: 0,
-              };
-            }
-            return {
-              ...prev,
-              timeRemainingBeforeGameOver: remaining,
+          const currentRem = statsRef.current.timeRemainingBeforeGameOver;
+          const nextRem = Math.max(0, currentRem - FIXED_DT);
+          if (nextRem < 3000 && !statsRef.current.isGameOver && !isReplayingRef.current) {
+            dangerRescueArmedRef.current = true;
+          }
+
+          if (nextRem === 0 && !statsRef.current.isGameOver) {
+            statsRef.current = {
+              ...statsRef.current,
+              isGameOver: true,
+              timeRemainingBeforeGameOver: 0,
             };
-          });
+            CosmicAudio.playSupernova();
+            dangerRescueArmedRef.current = false;
+            setGameOverReason("danger");
+            if (!isReplayingRef.current && recordedDropsRef.current.length > 0) {
+              const savedRun = [...recordedDropsRef.current];
+              lastRunDropsRef.current = savedRun;
+              setLastRunDrops(savedRun);
+            }
+            if (!isReplayingRef.current) {
+              clearAutosave();
+            }
+            setStats(prev => ({
+              ...prev,
+              isGameOver: true,
+              timeRemainingBeforeGameOver: 0,
+            }));
+          } else if (nextRem !== currentRem) {
+            statsRef.current = {
+              ...statsRef.current,
+              timeRemainingBeforeGameOver: nextRem,
+            };
+            setStats(prev => ({
+              ...prev,
+              timeRemainingBeforeGameOver: nextRem,
+            }));
+          }
         } else {
           warningPulseTime = 0;
-          setStats(prev => {
-            if (prev.isGameOver) return prev;
-            return {
-              ...prev,
-              timeRemainingBeforeGameOver: Math.min(
-                GAME_OVER_TIME_LIMIT,
-                prev.timeRemainingBeforeGameOver + 25
-              ),
-            };
-          });
+          if (!statsRef.current.isGameOver) {
+            const currentRem = statsRef.current.timeRemainingBeforeGameOver;
+            if (currentRem < GAME_OVER_TIME_LIMIT) {
+              const recovered = Math.min(GAME_OVER_TIME_LIMIT, currentRem + 25);
+              statsRef.current = {
+                ...statsRef.current,
+                timeRemainingBeforeGameOver: recovered,
+              };
+              if (
+                recovered >= GAME_OVER_TIME_LIMIT &&
+                dangerRescueArmedRef.current &&
+                !isReplayingRef.current &&
+                Date.now() - lastRescueTimeRef.current > 4000
+              ) {
+                dangerRescueArmedRef.current = false;
+                lastRescueTimeRef.current = Date.now();
+                dangerRescueFlashRef.current = 42;
+                CosmicAudio.playRescueChime();
+                const rescueBonus = 250;
+                floatingTextsRef.current.push({
+                  x: CONTAINER_WIDTH / 2,
+                  y: DANGER_ZONE_Y + 34,
+                  text: `+${rescueBonus} CLOSE CALL RESCUE!`,
+                  color: "#34d399",
+                  alpha: 1.0,
+                  life: 55,
+                  fontSize: 14,
+                  multiplier: 2,
+                });
+                pushToast(
+                  "Close Call Rescue!",
+                  `Cleared danger line for +${rescueBonus} bonus pts.`,
+                  "Shield",
+                  3200
+                );
+                setStats(prev => {
+                  const nextScore = prev.score + rescueBonus;
+                  const nextHighScore = Math.max(prev.highScore, nextScore);
+                  if (nextHighScore > prev.highScore) {
+                    try {
+                      localStorage.setItem("cosmic_merger_highscore", nextHighScore.toString());
+                    } catch {}
+                  }
+                  return {
+                    ...prev,
+                    score: nextScore,
+                    highScore: nextHighScore,
+                    timeRemainingBeforeGameOver: recovered,
+                  };
+                });
+              } else {
+                setStats(prev => ({
+                  ...prev,
+                  timeRemainingBeforeGameOver: recovered,
+                }));
+              }
+            }
+          }
         }
 
         // Add soft cosmic background wind trail for highly dynamic objects
@@ -747,7 +1468,7 @@ export default function App() {
             const trailAngle = Math.atan2(b.vy, b.vx) + Math.PI;
             const px = b.x + Math.cos(trailAngle) * b.radius;
             const py = b.y + Math.sin(trailAngle) * b.radius;
-            
+
             let pColor = config.color;
             let pVx = (Math.random() - 0.5) * 0.4 - b.vx * 0.25;
             let pVy = (Math.random() - 0.5) * 0.4 - b.vy * 0.25;
@@ -757,21 +1478,21 @@ export default function App() {
             let pIsSpark = false;
 
             const aesthetic = particleAestheticRef.current;
-            if (aesthetic === "neon_fire") {
-              const fireColors = ["#ff3a00", "#ff6600", "#ff0077", "#ffaa00", "#ff2200"];
+            if (aesthetic === "starfire_trails") {
+              const fireColors = ["#ff4d00", "#ff8800", "#ff1f6d", "#ffbe2e", "#ff3b1a"];
               pColor = fireColors[Math.floor(Math.random() * fireColors.length)];
-              pVy -= 0.6; // rise upwards like fire embers
-              pRadius = 1.5 + Math.random() * 2.5;
-              pMaxLife = 18;
-              pLife = 10 + Math.random() * 8;
-              pIsSpark = Math.random() < 0.3; // some sparks!
-            } else if (aesthetic === "sparkling_crystals") {
-              const crystalColors = ["#00f3ff", "#00ffd5", "#ffffff", "#c077ff", "#77e8ff"];
+              pVy -= 0.65;
+              pRadius = 1.6 + Math.random() * 2.5;
+              pMaxLife = 20;
+              pLife = 12 + Math.random() * 8;
+              pIsSpark = Math.random() < 0.4;
+            } else if (aesthetic === "quantum_sparkles") {
+              const crystalColors = ["#00f3ff", "#4fffe8", "#ffffff", "#c084fc", "#7dd3fc"];
               pColor = crystalColors[Math.floor(Math.random() * crystalColors.length)];
-              pRadius = 1.2 + Math.random() * 1.8;
+              pRadius = 1.4 + Math.random() * 1.9;
               pMaxLife = 30;
               pLife = 20 + Math.random() * 10;
-              pIsSpark = true; // crystal diamonds!
+              pIsSpark = true;
             }
 
             particlesRef.current.push({
@@ -792,561 +1513,241 @@ export default function App() {
         }
       }
 
-      // ----------------------------------------------------
-      // 2. RENDERING CANVAS SCENE
-      // ----------------------------------------------------
-      ctx.save();
-      
-      // Implement intense camera shockwaves
-      if (canvasShakeAmt > 0) {
-        const shakeX = (Math.random() - 0.5) * canvasShakeAmt;
-        const shakeY = (Math.random() - 0.5) * canvasShakeAmt;
-        ctx.translate(shakeX, shakeY);
-      }
-
-      // Clear Frame and paint background deep space nebula
-      const radialBg = ctx.createRadialGradient(
-        CONTAINER_WIDTH / 2,
-        CONTAINER_HEIGHT / 2,
-        50,
-        CONTAINER_WIDTH / 2,
-        CONTAINER_HEIGHT / 2,
-        CONTAINER_HEIGHT * 0.8
-      );
-      radialBg.addColorStop(0, "#1A0B2E"); // Warm deep purple core
-      radialBg.addColorStop(0.5, "#0F071D"); // Velvet violet mid
-      radialBg.addColorStop(1, "#06030A"); // Abyssal black fringe
-      ctx.fillStyle = radialBg;
-      ctx.fillRect(0, 0, CONTAINER_WIDTH, CONTAINER_HEIGHT);
-
-      // Update synth voice dynamic dynamic hum relative to score and danger status ratio
+      // Sync dynamic Web Audio ambience with score & danger state
+      timeRemainingRef.current = statsRef.current.timeRemainingBeforeGameOver;
       CosmicAudio.updateDynamicHum(statsRef.current.score, statsRef.current.timeRemainingBeforeGameOver);
-
-      // Draw subtle grid or wave effect on physical background of jar during active Gravity Instability
-      if (statsRef.current.timeRemainingBeforeGameOver < GAME_OVER_TIME_LIMIT) {
-        const dangerTimerRatio = 1 - (statsRef.current.timeRemainingBeforeGameOver / GAME_OVER_TIME_LIMIT);
-        const waveFrequency = 0.045;
-        const speed = Date.now() * 0.004;
-        
-        ctx.save();
-        ctx.strokeStyle = `rgba(239, 68, 68, ${0.03 + dangerTimerRatio * 0.12})`;
-        ctx.lineWidth = 1.0;
-        
-        // Horizontal wavy mesh lines
-        for (let gy = DANGER_ZONE_Y; gy < CONTAINER_HEIGHT; gy += 32) {
-          ctx.beginPath();
-          for (let gx = 0; gx <= CONTAINER_WIDTH; gx += 12) {
-            const waveOffset = Math.sin(gx * waveFrequency + speed + gy * 0.015) * (dangerTimerRatio * 15);
-            if (gx === 0) {
-              ctx.moveTo(gx, gy + waveOffset);
-            } else {
-              ctx.lineTo(gx, gy + waveOffset);
-            }
-          }
-          ctx.stroke();
-        }
-
-        // Vertical wavy mesh lines
-        for (let gx = 16; gx < CONTAINER_WIDTH; gx += 32) {
-          ctx.beginPath();
-          for (let gy = DANGER_ZONE_Y; gy <= CONTAINER_HEIGHT; gy += 12) {
-            const waveOffset = Math.cos(gy * waveFrequency + speed + gx * 0.015) * (dangerTimerRatio * 15);
-            if (gy === DANGER_ZONE_Y) {
-              ctx.moveTo(gx + waveOffset, gy);
-            } else {
-              ctx.lineTo(gx + waveOffset, gy);
-            }
-          }
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
-
-      // Draw faint twinkling stardust constellation stars in back
-      ctx.fillStyle = "rgba(255, 255, 255, 0.15)";
-      for (let s = 0; s < 40; s++) {
-        const sx = (Math.sin(s * 87.2) * 0.5 + 0.5) * CONTAINER_WIDTH;
-        const sy = (Math.cos(s * 33.4) * 0.5 + 0.5) * CONTAINER_HEIGHT;
-        const sSize = (Math.sin(Date.now() * 0.002 + s * 4) * 0.5 + 0.5) * 1.5 + 0.5;
-        ctx.fillRect(sx, sy, sSize, sSize);
-      }
-
-      // Render the Guide Projection dotted vertical drop line (if isHolding and not dragging way out)
-      if (isHolding && !dropCooldown && !statsRef.current.isGameOver) {
-        ctx.setLineDash([4, 6]);
-        ctx.strokeStyle = "rgba(139, 92, 246, 0.25)";
-        ctx.lineWidth = 1.5;
-        ctx.beginPath();
-        ctx.moveTo(previewX, 60);
-        
-        // Find nearest obstacle underneath preview to drop guide line cleanly
-        let targetDropY = CONTAINER_HEIGHT;
-        for (const b of bodiesRef.current) {
-          if (b.isGhost) continue;
-          const xDist = Math.abs(b.x - previewX);
-          if (xDist < b.radius + getCelestialConfig(currentHeldLevel).radius) {
-            // Circle block intercept calculation
-            const radialSpan = b.radius + getCelestialConfig(currentHeldLevel).radius;
-            const diffSq = radialSpan * radialSpan - xDist * xDist;
-            const potentialY = b.y - Math.sqrt(Math.max(0, diffSq));
-            if (potentialY < targetDropY && potentialY > 60) {
-              targetDropY = potentialY;
-            }
-          }
-        }
-
-        ctx.lineTo(previewX, targetDropY);
-        ctx.stroke();
-        ctx.setLineDash([]); // Reset line dash
-      }
-
-      // Draw the static "Danger Line"
-      ctx.strokeStyle = statsRef.current.timeRemainingBeforeGameOver < GAME_OVER_TIME_LIMIT 
-        ? `rgba(244, 63, 94, ${0.45 + Math.sin(Date.now() * 0.01) * 0.25})` // Pulse red when alert active
-        : "rgba(167, 139, 250, 0.18)";
-      ctx.lineWidth = 2.0;
-      ctx.setLineDash([8, 8]);
-      ctx.beginPath();
-      ctx.moveTo(10, DANGER_ZONE_Y);
-      ctx.lineTo(CONTAINER_WIDTH - 10, DANGER_ZONE_Y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Draw warning indicator label if above line
-      if (statsRef.current.timeRemainingBeforeGameOver < GAME_OVER_TIME_LIMIT) {
-        ctx.font = "italic bold 10px 'JetBrains Mono', sans-serif";
-        ctx.fillStyle = "rgba(244,63,94,0.8)";
-        ctx.fillText("GRAVITY INSTABILITY DEPTH LIMIT", 20, DANGER_ZONE_Y - 8);
-      }
-
-      // Draw particles (glow trail & splash stars)
-      for (const p of particlesRef.current) {
-        ctx.save();
-        ctx.globalAlpha = p.alpha;
-        
-        // Calculate particle shrinking contraction as it ages
-        const ratio = Math.max(0, p.life / p.maxLife);
-        const currentRadius = p.radius * (0.35 + 0.65 * ratio);
-        
-        const aesthetic = particleAestheticRef.current;
-        if (aesthetic === "sparkling_crystals") {
-          // Draw as a beautiful diamond/crystal
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.spin);
-          ctx.fillStyle = p.color;
-          ctx.beginPath();
-          ctx.moveTo(0, -currentRadius * 2.2);
-          ctx.lineTo(currentRadius * 1.3, 0);
-          ctx.lineTo(0, currentRadius * 2.2);
-          ctx.lineTo(-currentRadius * 1.3, 0);
-          ctx.closePath();
-          ctx.shadowBlur = 8;
-          ctx.shadowColor = p.color;
-          ctx.fill();
-        } else if (p.isSpark) {
-          // Draw a tiny rotating 4-pointed sparkle
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.spin);
-          ctx.fillStyle = p.color;
-          ctx.beginPath();
-          for (let sp = 0; sp < 4; sp++) {
-            ctx.rotate(Math.PI / 2);
-            ctx.lineTo(0, currentRadius * 3.5);
-            ctx.lineTo(currentRadius * 0.7, 0);
-          }
-          ctx.closePath();
-          ctx.fill();
-        } else {
-          // Standard glowing round dust
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, currentRadius, 0, Math.PI * 2);
-          ctx.fillStyle = p.color;
-          // Add a subtle particle shadow glow
-          ctx.shadowBlur = aesthetic === "neon_fire" ? 10 : 6;
-          ctx.shadowColor = p.color;
-          ctx.fill();
-        }
-        ctx.restore();
-      }
-
-      // Paint active physics bodies
-      for (const b of bodiesRef.current) {
-        const config = getCelestialConfig(b.level);
-        ctx.save();
-        
-        // Move drawing coordinate center to body space
-        ctx.translate(b.x, b.y);
-        ctx.rotate(b.angle);
-
-        // Apply shake & landing compress scaling elastic bounce
-        let scaleX = 1.0;
-        let scaleY = 1.0;
-        if (b.shakingTime > 0) {
-          const cycle = Math.sin(b.shakingTime * 0.45);
-          const mult = b.shakingTime / 16.0;
-          scaleX = 1.0 + cycle * 0.14 * mult;
-          scaleY = 1.0 - cycle * 0.14 * mult;
-        }
-        ctx.scale(scaleX, scaleY);
-
-        // Ambient planet atmosphere outer soft ring aura glow
-        const glowRadius = b.radius * 1.25;
-        const atmosphereGrad = ctx.createRadialGradient(0, 0, b.radius * 0.8, 0, 0, glowRadius);
-        atmosphereGrad.addColorStop(0, "transparent");
-        atmosphereGrad.addColorStop(0.35, config.glowColor);
-        atmosphereGrad.addColorStop(1, "transparent");
-        ctx.fillStyle = atmosphereGrad;
-        ctx.beginPath();
-        ctx.arc(0, 0, glowRadius, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Core Sphere Shading (Radial spherical layout light source from top-left)
-        const lightSourceX = -b.radius * 0.28;
-        const lightSourceY = -b.radius * 0.28;
-        const sphereGrad = ctx.createRadialGradient(
-          lightSourceX,
-          lightSourceY,
-          b.radius * 0.08,
-          0,
-          0,
-          b.radius
-        );
-        sphereGrad.addColorStop(0, config.gradientStart);
-        sphereGrad.addColorStop(0.7, config.color);
-        sphereGrad.addColorStop(1, config.gradientEnd);
-
-        ctx.fillStyle = sphereGrad;
-        ctx.beginPath();
-        ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        // ----------------------------------------------------
-        // PLANET SPECIFIC GRAPHICS OVERLAYS
-        // ----------------------------------------------------
-        // Luna Craters (Level 1)
-        if (b.level === 1) {
-          ctx.fillStyle = "rgba(0,0,0,0.12)";
-          const craterCoords = [
-            { x: -b.radius * 0.4, y: -b.radius * 0.3, r: b.radius * 0.15 },
-            { x: b.radius * 0.3, y: -b.radius * 0.4, r: b.radius * 0.1 },
-            { x: -b.radius * 0.2, y: b.radius * 0.5, r: b.radius * 0.18 },
-            { x: b.radius * 0.4, y: b.radius * 0.2, r: b.radius * 0.13 },
-            { x: b.radius * 0.0, y: b.radius * 0.0, r: b.radius * 0.2 },
-          ];
-          for (const c of craterCoords) {
-            ctx.beginPath();
-            ctx.arc(c.x, c.y, c.r, 0, Math.PI * 2);
-            ctx.fill();
-            // Highlight crescent rim in white for 3D look
-            ctx.strokeStyle = "rgba(255,255,255,0.15)";
-            ctx.lineWidth = 1.0;
-            ctx.beginPath();
-            ctx.arc(c.x + 1, c.y + 1, c.r, Math.PI * 0.25, Math.PI * 1.25);
-            ctx.stroke();
-          }
-        }
-
-        // Earth Continents (Level 5)
-        if (b.level === 5) {
-          // Greenish geographic-blob blobs rotating on planet surface
-          ctx.fillStyle = "#469E43";
-          ctx.beginPath();
-          // Render a couple of landmass blobs
-          ctx.arc(-b.radius * 0.3, -b.radius * 0.2, b.radius * 0.35, 0, Math.PI * 2);
-          ctx.arc(b.radius * 0.2, b.radius * 0.3, b.radius * 0.42, 0, Math.PI * 2);
-          ctx.arc(b.radius * 0.4, -b.radius * 0.3, b.radius * 0.24, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Marble ocean/land shading overlay
-          const overlayGrad = ctx.createRadialGradient(-b.radius * 0.3, -b.radius * 0.3, b.radius * 0.1, 0, 0, b.radius);
-          overlayGrad.addColorStop(0, "rgba(255,255,255,0.45)"); // shiny reflection
-          overlayGrad.addColorStop(0.7, "rgba(0,0,0,0.0)");
-          overlayGrad.addColorStop(1, "rgba(0,0,0,0.55)"); // dark edge shading
-          ctx.fillStyle = overlayGrad;
-          ctx.beginPath();
-          ctx.arc(0, 0, b.radius, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Swirling white clouds
-          ctx.strokeStyle = "rgba(255,255,255,0.4)";
-          ctx.lineWidth = b.radius * 0.12;
-          ctx.beginPath();
-          ctx.arc(-b.radius * 0.2, b.radius * 0.1, b.radius * 0.65, Math.PI * 0.8, Math.PI * 1.5);
-          ctx.stroke();
-          ctx.beginPath();
-          ctx.arc(b.radius * 0.1, -b.radius * 0.1, b.radius * 0.7, Math.PI * 1.8, Math.PI * 2.4);
-          ctx.stroke();
-        }
-
-        // Gas Giant Ring (Saturn - Level 7)
-        // Draw bottom-half of Saturn's ring BEFORE drawing top half of planet to mask nicely
-        if (b.level === 7) {
-          ctx.save();
-          ctx.rotate(-0.2); // ring tilt
-          ctx.strokeStyle = "rgba(254, 230, 164, 0.45)";
-          ctx.lineWidth = b.radius * 0.15;
-          ctx.beginPath();
-          ctx.ellipse(0, 0, b.radius * 1.7, b.radius * 0.3, 0, 0, Math.PI * 2);
-          ctx.stroke();
-          ctx.restore();
-        }
-
-        // Storm / Band Stripes (Neptune - Level 6 / Jupiter - Level 8)
-        if (config.hasStorms) {
-          ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
-          ctx.fillRect(-b.radius, -b.radius * 0.35, b.radius * 2, b.radius * 0.12);
-          ctx.fillRect(-b.radius, b.radius * 0.1, b.radius * 2, b.radius * 0.15);
-          ctx.fillStyle = "rgba(0, 0, 0, 0.12)";
-          ctx.fillRect(-b.radius, -b.radius * 0.12, b.radius * 2, b.radius * 0.15);
-          ctx.fillRect(-b.radius, b.radius * 0.45, b.radius * 2, b.radius * 0.1);
-
-          // Great Red Storm Dot for Jupiter
-          if (b.level === 8) {
-            ctx.fillStyle = "#A72A0A";
-            ctx.shadowBlur = 4;
-            ctx.shadowColor = "#FF5A2E";
-            ctx.beginPath();
-            ctx.ellipse(b.radius * 0.35, b.radius * 0.2, b.radius * 0.22, b.radius * 0.14, 0, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.shadowBlur = 0; // reset
-          }
-        }
-
-        // Sol / Neutron Stars Sparks radiating lines (Level 9 / 10)
-        if (config.starsCount) {
-          ctx.fillStyle = "rgba(255, 255, 255, 0.3)";
-          for (let sc = 0; sc < config.starsCount; sc++) {
-             const angle = (sc / config.starsCount) * Math.PI * 2 + (Date.now() * 0.001);
-             const sSize = b.radius * (1.1 + Math.sin(Date.now() * 0.005 + sc) * 0.08);
-             ctx.beginPath();
-             ctx.arc(Math.cos(angle) * sSize, Math.sin(angle) * sSize, 2, 0, Math.PI * 2);
-             ctx.fill();
-          }
-        }
-
-        // Orbiting tiny moons! ( Earth (1), Saturn (2), Jupiter (3) )
-        const moonOrbitCount = b.level === 5 ? 1 : b.level === 7 ? 2 : b.level === 8 ? 3 : 0;
-        if (moonOrbitCount > 0) {
-          ctx.restore(); // momentarily exit rotation/scale context to draw moons in world coordinates
-          ctx.save();
-          ctx.translate(b.x, b.y); // center to planet
-          
-          for (let mIdx = 0; mIdx < moonOrbitCount; mIdx++) {
-            const orbitRad = b.radius * (1.4 + mIdx * 0.22);
-            const orbitSpeed = 0.0015 / (mIdx + 1);
-            const orbitAngle = Date.now() * orbitSpeed + mIdx * (Math.PI * 0.65);
-            const mx = Math.cos(orbitAngle) * orbitRad;
-            const my = Math.sin(orbitAngle) * orbitRad;
-
-            // Draw moon orbit line path faintly
-            ctx.strokeStyle = "rgba(167, 139, 250, 0.04)";
-            ctx.lineWidth = 1.0;
-            ctx.beginPath();
-            ctx.arc(0, 0, orbitRad, 0, Math.PI * 2);
-            ctx.stroke();
-
-            // Draw floating glowing tiny moon circle
-            const moonGrad = ctx.createRadialGradient(mx, my, 1, mx, my, 5);
-            moonGrad.addColorStop(0, "#FFFFFF");
-            moonGrad.addColorStop(1, config.color);
-            ctx.fillStyle = moonGrad;
-            
-            ctx.beginPath();
-            ctx.arc(mx, my, 2.5, 0, Math.PI * 2);
-            ctx.shadowBlur = 6;
-            ctx.shadowColor = config.color;
-            ctx.fill();
-            ctx.shadowBlur = 0;
-          }
-        }
-
-        ctx.restore(); // Restore world transform matrix mapping
-      }
-
-      // Draw active currently held dropping preview element
-      if (isHolding && !dropCooldown && !statsRef.current.isGameOver) {
-        const heldConfig = getCelestialConfig(currentHeldLevel);
-        ctx.save();
-        ctx.translate(previewX, 60);
-        ctx.globalAlpha = 0.85;
-
-        // Draw Atmosphere aura
-        const glowRad = heldConfig.radius * 1.25;
-        const atmGrad = ctx.createRadialGradient(0, 0, heldConfig.radius * 0.8, 0, 0, glowRad);
-        atmGrad.addColorStop(0, "transparent");
-        atmGrad.addColorStop(0.4, heldConfig.glowColor);
-        atmGrad.addColorStop(1, "transparent");
-        ctx.fillStyle = atmGrad;
-        ctx.beginPath();
-        ctx.arc(0, 0, glowRad, 0, Math.PI * 2);
-        ctx.fill();
-
-        // Spherical core mapping
-        const ballGrad = ctx.createRadialGradient(-heldConfig.radius * 0.3, -heldConfig.radius * 0.3, heldConfig.radius * 0.05, 0, 0, heldConfig.radius);
-        ballGrad.addColorStop(0, heldConfig.gradientStart);
-        ballGrad.addColorStop(0.7, heldConfig.color);
-        ballGrad.addColorStop(1, heldConfig.gradientEnd);
-        ctx.fillStyle = ballGrad;
-        ctx.beginPath();
-        ctx.arc(0, 0, heldConfig.radius, 0, Math.PI * 2);
-        ctx.fill();
-
-        ctx.restore();
-      }
-
-      // Draw & update floating score & combo texts at merge events
-      for (const ft of floatingTextsRef.current) {
-        ctx.save();
-        ctx.globalAlpha = ft.alpha;
-
-        // Calculate dynamic pop scale
-        const age = 45 - ft.life;
-        const mult = ft.multiplier || 1;
-        // High multipliers pop even more dramatically!
-        const maxPop = mult > 1 ? 1.65 + (mult * 0.12) : 1.35;
-        
-        let scale = 1.0;
-        if (age < 12) {
-          const t = age / 12;
-          // Smooth sinus pop-up and settle animation
-          scale = maxPop * Math.sin(t * Math.PI * 0.85);
-        } else {
-          // Settle down and shrink slightly towards the end
-          const decayRatio = ft.life / 33;
-          scale = 1.0 * Math.min(1.0, decayRatio);
-        }
-
-        // Apply transformations relative to the text coordinate
-        ctx.translate(ft.x, ft.y);
-        ctx.scale(scale, scale);
-
-        ctx.font = `bold ${ft.fontSize}px 'Space Grotesk', system-ui, sans-serif`;
-        ctx.fillStyle = ft.color;
-
-        // Add visual intensity glow for high multipliers
-        if (mult > 1) {
-          ctx.shadowBlur = 12 + mult * 2.5;
-          ctx.shadowColor = ft.color;
-        } else {
-          ctx.shadowBlur = 8;
-          ctx.shadowColor = ft.color;
-        }
-
-        ctx.textAlign = "center";
-        ctx.fillText(ft.text, 0, 0);
-        ctx.restore();
-
-        // Float up and decay alpha
-        ft.y -= 0.65;
-        ft.life--;
-        ft.alpha = Math.max(0, ft.life / 45);
-      }
-      // Cleanup expired texts
-      floatingTextsRef.current = floatingTextsRef.current.filter(t => t.life > 0);
-
-      ctx.restore(); // restore final screen shakes translate map
-
-      // If paused, apply premium semi-transparent dim overlay to canvas
-      if (isPausedRef.current) {
-        ctx.fillStyle = "rgba(0, 0, 0, 0.65)";
-        ctx.fillRect(0, 0, CONTAINER_WIDTH, CONTAINER_HEIGHT);
-      }
 
       animFrame = requestAnimationFrame(gameLoop);
     };
 
     animFrame = requestAnimationFrame(gameLoop);
-    return () => cancelAnimationFrame(animFrame);
-  }, [hasStarted, currentHeldLevel, previewX, isHolding, dropCooldown, stats.isGameOver, canvasShakeAmt]);
+    return () => {
+      cancelAnimationFrame(animFrame);
+      if (dropTimeoutRef.current !== null) {
+        window.clearTimeout(dropTimeoutRef.current);
+        dropTimeoutRef.current = null;
+      }
+    };
+  }, [hasStarted]);
 
-  // Handle Drop launch release
+  // Handle Drop launch release (ref-backed so keyboard & pointer share live state)
   const handleDropRelease = () => {
-    if (!hasStarted || stats.isGameOver || dropCooldown || !isHolding || isPaused) return;
+    if (
+      !hasStarted ||
+      statsRef.current.isGameOver ||
+      dropCooldownRef.current ||
+      !isHoldingRef.current ||
+      isPausedRef.current ||
+      isReplayingRef.current
+    ) {
+      return;
+    }
 
-    // Spawn new physical body in simulation reference list
-    const newBody = createPhysicsBody(previewX, 70, currentHeldLevel);
+    const dropX = previewXRef.current;
+    const dropLevel = currentHeldLevelRef.current;
+
+    const newBody = createPhysicsBody(dropX, 70, dropLevel);
+    (newBody as any).dropTime = Date.now();
     bodiesRef.current.push(newBody);
 
-    // Audio Swoosh drop Synthesiser play
+    // Record drop sequence for replay capability
+    recordedDropsRef.current.push({
+      offsetMs: Date.now() - gameStartTimestampRef.current,
+      x: dropX,
+      level: dropLevel,
+    });
+
     CosmicAudio.playDropSwoosh();
 
-    // Trigger cool local bounce on drop launcher
     setIsHolding(false);
+    isHoldingRef.current = false;
     setDropCooldown(true);
+    dropCooldownRef.current = true;
 
-    // Briefly delay holding load to let newly dropped planet get clear of ceiling line
-    setTimeout(() => {
-      if (stats.isGameOver) return;
-      setCurrentHeldLevel(nextHeldLevel);
-      setNextHeldLevel(Math.floor(Math.random() * (MAX_DROP_LEVEL + 1)));
+    if (dropTimeoutRef.current !== null) {
+      window.clearTimeout(dropTimeoutRef.current);
+    }
+
+    dropTimeoutRef.current = window.setTimeout(() => {
+      dropTimeoutRef.current = null;
+      if (statsRef.current.isGameOver || isReplayingRef.current) return;
+      const upcoming = nextHeldLevelRef.current;
+      const rolled = Math.floor(Math.random() * (MAX_DROP_LEVEL + 1));
+      setCurrentHeldLevel(upcoming);
+      currentHeldLevelRef.current = upcoming;
+      setNextHeldLevel(rolled);
+      nextHeldLevelRef.current = rolled;
+
+      // Re-clamp aim X for the new sphere size
+      const nextRad = getCelestialConfig(upcoming).radius;
+      const clampedX = Math.max(nextRad + 12, Math.min(CONTAINER_WIDTH - nextRad - 12, previewXRef.current));
+      previewXRef.current = clampedX;
+      setPreviewX(clampedX);
+
+      setCanSwap(true);
+      canSwapRef.current = true;
       setIsHolding(true);
+      isHoldingRef.current = true;
       setDropCooldown(false);
+      dropCooldownRef.current = false;
     }, 450);
   };
 
-  // Coordinated mouse/finger trace mappings
+  // Coordinated mouse/touch aim mapping with responsive CSS scaling
   const handleMoveAction = (clientX: number) => {
-    if (isPaused) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (isPausedRef.current || isReplayingRef.current || statsRef.current.isGameOver) return;
+    const viewport = document.getElementById("cosmic-canvas");
+    if (!viewport) return;
 
-    const rect = canvas.getBoundingClientRect();
-    const touchXOnCanvas = clientX - rect.left;
-    const bodyRad = getCelestialConfig(currentHeldLevel).radius;
+    const rect = viewport.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const scaleX = CONTAINER_WIDTH / rect.width;
+    const canvasX = (clientX - rect.left) * scaleX;
+    const bodyRad = getCelestialConfig(currentHeldLevelRef.current).radius;
 
-    // Boundary cap preview element with absolute container limits
-    const cappedX = Math.max(bodyRad + 12, Math.min(CONTAINER_WIDTH - bodyRad - 12, touchXOnCanvas));
+    const cappedX = Math.max(bodyRad + 12, Math.min(CONTAINER_WIDTH - bodyRad - 12, canvasX));
+    previewXRef.current = cappedX;
     setPreviewX(cappedX);
   };
 
-  const handleStartGame = () => {
-    CosmicAudio.init(); // safely trigger Audio context on user action click
+  const handleStartGame = (selectedMode?: GameMode) => {
+    const mode = selectedMode ?? gameMode;
+    setGameMode(mode);
+    gameModeRef.current = mode;
+    setBlitzTimeLeftMs(BLITZ_DURATION_MS);
+    blitzTimeLeftRef.current = BLITZ_DURATION_MS;
+    lastBlitzSecRef.current = Math.ceil(BLITZ_DURATION_MS / 1000);
+    setGameOverReason(null);
+    setConfirmPauseRestart(false);
+    CosmicAudio.init();
     setVolume(CosmicAudio.getVolume());
+    gameStartTimestampRef.current = Date.now();
+    recordedDropsRef.current = [];
+    setAdviceElapsedSeconds(0);
+    setIsReplaying(false);
+    isReplayingRef.current = false;
+    setReplayCompleted(false);
+    replayCompletedRef.current = false;
     setHasStarted(true);
   };
 
-  const restartGame = () => {
+  const handleReturnToModes = () => {
+    if (dropTimeoutRef.current !== null) {
+      window.clearTimeout(dropTimeoutRef.current);
+      dropTimeoutRef.current = null;
+    }
     bodiesRef.current = [];
     particlesRef.current = [];
+    floatingTextsRef.current = [];
+    blackHoleEventRef.current = null;
+    solarFlareActiveRef.current = false;
+    setSolarFlareActive(false);
+    setIsPaused(false);
+    isPausedRef.current = false;
+    setConfirmPauseRestart(false);
+    setIsReplaying(false);
+    isReplayingRef.current = false;
+    setGameOverReason(null);
+    setStats(prev => ({
+      ...prev,
+      score: 0,
+      mergesCount: 0,
+      lastMergedName: "",
+      isGameOver: false,
+      timeRemainingBeforeGameOver: GAME_OVER_TIME_LIMIT,
+    }));
+    setHasStarted(false);
+  };
+
+  const restartGame = () => {
+    if (dropTimeoutRef.current !== null) {
+      window.clearTimeout(dropTimeoutRef.current);
+      dropTimeoutRef.current = null;
+    }
+    if (!isReplayingRef.current && recordedDropsRef.current.length > 0) {
+      const savedRun = [...recordedDropsRef.current];
+      lastRunDropsRef.current = savedRun;
+      setLastRunDrops(savedRun);
+    }
+    bodiesRef.current = [];
+    particlesRef.current = [];
+    floatingTextsRef.current = [];
+    blackHoleEventRef.current = null;
+    solarFlareActiveRef.current = false;
+    setSolarFlareActive(false);
+    solarFlareCooldownRef.current = 600;
+    heatMeterRef.current = 0;
+    lastHeatDisplayedRef.current = 0;
+    setHeatMeter(0);
+    cameraPanRef.current = { x: 0, y: 0 };
+    dangerRescueArmedRef.current = false;
+    dangerRescueFlashRef.current = 0;
+    canvasShakeRef.current = 0;
+    setGameOverReason(null);
+    setConfirmPauseRestart(false);
+    setBlitzTimeLeftMs(BLITZ_DURATION_MS);
+    blitzTimeLeftRef.current = BLITZ_DURATION_MS;
+    lastBlitzSecRef.current = Math.ceil(BLITZ_DURATION_MS / 1000);
     clearAutosave();
     setIsPaused(false);
+    isPausedRef.current = false;
+    setIsReplaying(false);
+    isReplayingRef.current = false;
+    setReplayCompleted(false);
+    replayCompletedRef.current = false;
+    gameStartTimestampRef.current = Date.now();
+    recordedDropsRef.current = [];
+    setAdviceElapsedSeconds(0);
     setStats({
       score: 0,
-      highScore: stats.highScore,
+      highScore: statsRef.current.highScore,
       mergesCount: 0,
       lastMergedName: "",
       isGameOver: false,
       timeRemainingBeforeGameOver: GAME_OVER_TIME_LIMIT,
     });
+    highestLevelMergedRef.current = 0;
     setHighestLevelMerged(0);
     setHighlightedInspectLevel(0);
+    shakeCooldownRef.current = 0;
+    lastShakeSecRef.current = 0;
     setShakeCooldown(0);
-    setCurrentHeldLevel(Math.floor(Math.random() * (MAX_DROP_LEVEL + 1)));
-    setNextHeldLevel(Math.floor(Math.random() * (MAX_DROP_LEVEL + 1)));
+    const firstLevel = Math.floor(Math.random() * (MAX_DROP_LEVEL + 1));
+    const secondLevel = Math.floor(Math.random() * (MAX_DROP_LEVEL + 1));
+    setCurrentHeldLevel(firstLevel);
+    currentHeldLevelRef.current = firstLevel;
+    setNextHeldLevel(secondLevel);
+    nextHeldLevelRef.current = secondLevel;
+    setHoldLevel(null);
+    holdLevelRef.current = null;
+    setCanSwap(true);
+    canSwapRef.current = true;
     setIsHolding(true);
+    isHoldingRef.current = true;
     setDropCooldown(false);
-    
-    // Play warm sound
+    dropCooldownRef.current = false;
+    setRecentCombos([]);
+
     CosmicAudio.playMergePop(4);
   };
 
   const triggerGravityShake = () => {
-    if (shakeCooldown > 0 || stats.isGameOver || isPaused) return;
+    if (shakeCooldownRef.current > 0 || statsRef.current.isGameOver || isPausedRef.current || isReplayingRef.current) return;
 
-    // Launch gravity disturbance impulse to all objects
     for (const b of bodiesRef.current) {
       b.vx += (Math.random() - 0.5) * 6.5;
       b.vy -= (2.0 + Math.random() * 4.5);
       b.angularVelocity += (Math.random() - 0.5) * 0.4;
-      b.shakingTime = 12; // squeeze spring visual pop active
+      b.shakingTime = 12;
     }
 
-    setCanvasShakeAmt(9.0);
-    CosmicAudio.playSupernova(); // plays massive deep rumbling sound
-    setShakeCooldown(650); // reset frame cooldown (approx 10-11 seconds)
+    canvasShakeRef.current = 9.0;
+    CosmicAudio.playSupernova();
+    shakeCooldownRef.current = 650;
+    lastShakeSecRef.current = Math.ceil(650 / 60);
+    setShakeCooldown(650);
 
-    // Track gravity shake usage for daily missions
-    updateDailyMissionProgress('shake_usage', 1);
+    updateDailyMissionProgress("shake_usage", 1);
   };
 
   const handleVolumeChange = (newVol: number) => {
@@ -1368,7 +1769,8 @@ export default function App() {
         id: Math.random().toString(36).substring(2, 9),
         score: stats.score,
         merges: stats.mergesCount,
-        date: new Date().toISOString()
+        date: new Date().toISOString(),
+        mode: gameModeRef.current,
       };
       list.push(newEntry);
       list.sort((a: any, b: any) => b.score - a.score);
@@ -1418,22 +1820,29 @@ export default function App() {
       },
       {
         id: "level_5",
-        title: "Gas Giant Synthesizer",
-        description: "Sustain a massive level 5 gas giant.",
+        title: "Blue Marble",
+        description: "Synthesize a Level 5 Earth.",
         condition: maxLevel >= 5,
         icon: "Globe"
       },
       {
         id: "level_9",
-        title: "Event Horizon",
-        description: "Accrete a level 9 super-massive Black Hole.",
+        title: "Solar Architect",
+        description: "Ignite a Level 9 Sol star.",
         condition: maxLevel >= 9,
+        icon: "Zap"
+      },
+      {
+        id: "level_10",
+        title: "Event Horizon",
+        description: "Fuse two Sol stars into a Level 10 Black Hole.",
+        condition: maxLevel >= 10,
         icon: "Activity"
       },
       {
         id: "score_10000",
         title: "Vortex Overlord",
-        description: "Accumulate a staggering 10,000 Vortex Energy units.",
+        description: "Accumulate 10,000 points in a single run.",
         condition: currentScore >= 10000,
         icon: "Trophy"
       }
@@ -1506,11 +1915,6 @@ export default function App() {
               <Trophy className="w-3.5 h-3.5 text-amber-400" />
               HIGH SCORES
             </button>
-
-            <div className="flex items-center gap-2 bg-white/5 p-1.5 px-3 rounded-full border border-white/10 shrink-0">
-              <div className="w-2 h-2 rounded-full bg-purple-500 animate-ping shrink-0" />
-              <span className="text-[11px] font-mono text-purple-300">TELEMETRY: NOMINAL</span>
-            </div>
           </div>
         </header>
 
@@ -1538,18 +1942,69 @@ export default function App() {
                 Accretion Engine
               </h2>
               
-              <p className="text-sm text-purple-200/80 leading-relaxed mb-8 max-w-sm mx-auto">
-                Synthesize massive gas giants and stars in the deep space gravity well. Combine identical elements to trigger glorious stellar supernovas.
+              <p className="text-sm text-purple-200/80 leading-relaxed mb-6 max-w-sm mx-auto">
+                Merge 3D worlds inside the gravity vessel across {TOTAL_LEVELS} escalating cosmic stages to forge stars, pulsars, and singularities.
               </p>
 
-              <button
-                onClick={handleStartGame}
-                id="btn-mission-start"
-                className="w-full sm:w-auto px-10 py-4 bg-gradient-to-r from-purple-600 via-indigo-600 to-indigo-700 hover:from-purple-500 hover:to-indigo-500 text-white font-display font-medium rounded-2xl text-base shadow-xl shadow-purple-600/20 active:scale-95 transition-all duration-300 flex items-center justify-center gap-2 mx-auto"
-              >
-                <Play className="w-5 h-5 fill-current" />
-                Initialize Mission
-              </button>
+              {/* Mode Selector: Classic / Zen / 3-Min Blitz */}
+              <div className="grid grid-cols-3 gap-2 mb-6" role="radiogroup" aria-label="Game mode">
+                {([
+                  { id: "classic", label: "Classic", sub: "4s limit", icon: Sparkles, accent: "border-purple-400 bg-purple-600/25 text-white" },
+                  { id: "zen", label: "Zen", sub: "No fail", icon: InfinityIcon, accent: "border-emerald-400 bg-emerald-600/25 text-emerald-100" },
+                  { id: "blitz", label: "Blitz", sub: "3:00 rush", icon: Timer, accent: "border-amber-400 bg-amber-600/25 text-amber-100" },
+                ] as const).map((m) => {
+                  const Icon = m.icon;
+                  const active = gameMode === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      id={`mode-select-${m.id}`}
+                      onClick={() => setGameMode(m.id)}
+                      className={`p-3 rounded-2xl border text-center transition-all active:scale-95 flex flex-col items-center gap-1 ${
+                        active
+                          ? m.accent
+                          : "border-white/10 bg-white/5 text-purple-200/75 hover:bg-white/10 hover:text-white"
+                      }`}
+                    >
+                      <Icon className="w-4 h-4" />
+                      <span className="font-display text-xs font-bold leading-none">{m.label}</span>
+                      <span className="text-[9px] font-mono opacity-75 leading-none">{m.sub}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+                <button
+                  onClick={() => handleStartGame(gameMode)}
+                  id="btn-mission-start"
+                  className="w-full sm:w-auto px-8 py-4 bg-gradient-to-r from-purple-600 via-indigo-600 to-indigo-700 hover:from-purple-500 hover:to-indigo-500 text-white font-display font-medium rounded-2xl text-base shadow-xl shadow-purple-600/20 active:scale-95 transition-all duration-300 flex items-center justify-center gap-2"
+                >
+                  <Play className="w-5 h-5 fill-current" />
+                  {hasAutosave ? `New ${gameMode === "blitz" ? "Blitz" : gameMode === "zen" ? "Zen" : "Classic"}` : `Play ${gameMode === "blitz" ? "Blitz" : gameMode === "zen" ? "Zen" : "Classic"}`}
+                </button>
+
+                {hasAutosave && autosaveInfo && (
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
+                    <button
+                      onClick={handleRestoreAutosave}
+                      id="btn-resume-saved-run"
+                      className="flex-1 sm:flex-none px-6 py-4 bg-emerald-600/25 hover:bg-emerald-600/35 border border-emerald-400/40 text-emerald-100 font-display font-medium rounded-2xl text-base active:scale-95 transition-all flex items-center justify-center gap-2"
+                    >
+                      <History className="w-4 h-4 text-emerald-300" />
+                      Resume ({autosaveInfo.score.toLocaleString()})
+                    </button>
+                    <button
+                      onClick={clearAutosave}
+                      title="Discard saved run"
+                      className="p-4 bg-white/5 hover:bg-rose-500/20 border border-white/10 hover:border-rose-400/30 text-slate-400 hover:text-rose-300 rounded-2xl transition-all"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                )}
+              </div>
 
               <div className="mt-8 flex flex-col items-center justify-center gap-3.5 text-xs text-white/55 font-mono">
                 <button
@@ -1558,12 +2013,14 @@ export default function App() {
                   id="intro-high-scores-btn"
                 >
                   <Trophy className="w-4 h-4 text-amber-400" />
-                  VIEW TELEMETRY & HIGH SCORES
+                  VIEW HIGH SCORES
                 </button>
-                <div className="flex items-center gap-3 text-[10px] opacity-75">
-                  <span>SOUND: DYNAMIC SYNTH</span>
+                <div className="flex flex-wrap items-center justify-center gap-3 text-[10px] opacity-75">
+                  <span>AIM: Hover or Arrows</span>
                   <span>•</span>
-                  <span>COOLDOWN SHAKES: READY</span>
+                  <span>DROP: Click or Space</span>
+                  <span>•</span>
+                  <span>SWAP: C</span>
                 </div>
               </div>
             </motion.div>
@@ -1580,7 +2037,146 @@ export default function App() {
               
               {/* LEFT/CENTER COLUMN: THE COSMIC JAR (GAME CANVAS) */}
               <div className="col-span-1 lg:col-span-7 flex flex-col items-center">
+                {/* Compact Sticky Mobile Mini-HUD (lg:hidden) */}
+                <div
+                  className="lg:hidden sticky top-2 z-40 w-full mb-2 glass-panel rounded-2xl px-2.5 py-2 border border-white/15 bg-[#0a0616]/96 shadow-xl flex items-center justify-between gap-2"
+                  style={{ maxWidth: `${CONTAINER_WIDTH}px` }}
+                  id="mobile-sticky-hud"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[9px] font-mono tracking-wider text-purple-300/90 uppercase flex items-center gap-1.5">
+                      <span>
+                        {gameMode === "blitz"
+                          ? `${Math.floor(Math.ceil(blitzTimeLeftMs / 1000) / 60)}:${(Math.ceil(blitzTimeLeftMs / 1000) % 60).toString().padStart(2, "0")}`
+                          : gameMode === "zen"
+                            ? "ZEN"
+                            : "SCORE"}
+                      </span>
+                      <span style={{ color: currentStage.accentColor }}>
+                        L{currentStage.stage}/{TOTAL_LEVELS}
+                      </span>
+                    </div>
+                    <div className="font-display text-base font-bold text-white leading-tight tabular-nums truncate">
+                      {stats.score.toLocaleString()}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={handleSwapSphere}
+                      disabled={!(canSwap && !dropCooldown && isHolding && !isReplaying && !isPaused)}
+                      className="flex items-center gap-1 px-2 py-1 rounded-xl bg-cyan-950/50 border border-cyan-400/30 disabled:opacity-50"
+                      title="Swap hold sphere"
+                    >
+                      <ArrowLeftRight className="w-3 h-3 text-cyan-300" />
+                      <span
+                        className="w-5 h-5 rounded-full border border-white/25 flex items-center justify-center text-[8px] font-mono font-bold text-white"
+                        style={
+                          holdLevel !== null
+                            ? {
+                                background: `radial-gradient(circle at 30% 30%, ${getCelestialConfig(holdLevel).gradientStart}, ${getCelestialConfig(holdLevel).gradientEnd})`,
+                              }
+                            : { background: "rgba(255,255,255,0.08)" }
+                        }
+                      >
+                        {holdLevel !== null ? holdLevel : "-"}
+                      </span>
+                    </button>
+
+                    <div
+                      className="w-7 h-7 rounded-full border border-white/25 flex items-center justify-center text-[9px] font-mono font-bold text-white"
+                      style={{
+                        background: `radial-gradient(circle at 30% 30%, ${getCelestialConfig(nextHeldLevel).gradientStart}, ${getCelestialConfig(nextHeldLevel).gradientEnd})`,
+                      }}
+                      title={`Next: ${getCelestialConfig(nextHeldLevel).name}`}
+                    >
+                      {nextHeldLevel}
+                    </div>
+
+                    <button
+                      onClick={triggerGravityShake}
+                      disabled={shakeCooldown > 0 || isPaused || isReplaying}
+                      className={`p-2 rounded-xl border transition-all ${
+                        shakeCooldown === 0 && !isPaused && !isReplaying
+                          ? stats.timeRemainingBeforeGameOver < GAME_OVER_TIME_LIMIT
+                            ? "bg-rose-600/40 border-rose-400 text-rose-100 animate-pulse"
+                            : "bg-amber-950/40 border-amber-400/40 text-amber-300"
+                          : "bg-white/5 border-white/10 text-slate-500"
+                      }`}
+                      title="Gravity Shake"
+                    >
+                      <Zap className="w-3.5 h-3.5" />
+                    </button>
+
+                    <button
+                      onClick={togglePause}
+                      className="p-2 rounded-xl border border-white/15 bg-white/5 text-purple-200"
+                      title={isPaused ? "Resume" : "Pause"}
+                    >
+                      {isPaused ? <Play className="w-3.5 h-3.5 text-emerald-400" /> : <Pause className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
                 
+                {/* Orbital Advice Banner (Subtle context advice for first 30s) */}
+                {adviceElapsedSeconds <= 30 && !stats.isGameOver && !isReplaying && (
+                  <motion.div
+                    initial={{ opacity: 0, y: -6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: -6 }}
+                    className="w-full mb-2 bg-[#160c30]/94 border border-purple-500/30 rounded-xl p-2 px-3.5 flex items-center justify-between text-xs text-purple-200 font-mono shadow-md"
+                    style={{ maxWidth: `${CONTAINER_WIDTH}px` }}
+                    id="orbital-advice-banner"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-3.5 h-3.5 text-purple-300 animate-pulse shrink-0" />
+                      <span className="text-[11px] font-mono text-purple-100 truncate">
+                        {stats.timeRemainingBeforeGameOver < 3500
+                          ? "Danger zone active! Use Rescue Shake to settle the stack."
+                          : heatMeter > 50
+                          ? "High heat! Keep landing fast merges for 2.0x score boost."
+                          : highestLevelMerged >= 3
+                          ? "Press [C] to hold a sphere for a bigger combo later!"
+                          : "Move to aim, click or press Space to drop, [C] to swap."}
+                      </span>
+                    </div>
+                    <span className="text-[9px] font-mono text-purple-300/60 shrink-0 ml-2">
+                      {30 - adviceElapsedSeconds}s
+                    </span>
+                  </motion.div>
+                )}
+
+                {/* Replay Mode Top Banner Overlay */}
+                {isReplaying && (
+                  <div
+                    className="w-full mb-2 bg-indigo-950/90 border border-indigo-400/50 rounded-xl p-2.5 px-4 flex items-center justify-between gap-2 text-xs text-indigo-200 font-mono shadow-xl relative z-30"
+                    style={{ maxWidth: `${CONTAINER_WIDTH}px` }}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Disc className={`w-4 h-4 text-indigo-300 shrink-0 ${replayCompleted ? "" : "animate-spin"}`} />
+                      <span className="font-bold text-white tracking-wider truncate">
+                        {replayCompleted ? "REPLAY FINISHED" : "REPLAY IN PROGRESS"}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {replayCompleted && (
+                        <button
+                          onClick={startReplay}
+                          className="px-3 py-1 bg-indigo-500/30 border border-indigo-400/50 text-indigo-100 hover:bg-indigo-500/50 rounded-lg text-[10px] font-bold transition-all"
+                        >
+                          WATCH AGAIN
+                        </button>
+                      )}
+                      <button
+                        onClick={stopReplay}
+                        className="px-3 py-1 bg-rose-600/30 border border-rose-500/50 text-rose-300 hover:bg-rose-600/50 hover:text-white rounded-lg text-[10px] font-bold transition-all"
+                      >
+                        EXIT REPLAY
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {noPossibleMoves && !stats.isGameOver && (
                   <motion.div
                     initial={{ opacity: 0, y: -10 }}
@@ -1607,6 +2203,64 @@ export default function App() {
                   style={{ maxWidth: `${CONTAINER_WIDTH}px` }}
                   id="cosmic-jar-wrapper"
                 >
+                  {/* Top-Right Floating Recent Merge Combos HUD Overlay & Heat Gauge */}
+                  <div className="absolute top-3 right-3 z-30 flex flex-col gap-1.5 pointer-events-none items-end max-w-[180px]">
+                    <AnimatePresence>
+                      {recentCombos.map((combo) => (
+                        <motion.div
+                          key={combo.id}
+                          initial={{ opacity: 0, x: 20, scale: 0.85 }}
+                          animate={{ opacity: 1, x: 0, scale: 1 }}
+                          exit={{ opacity: 0, y: -10, scale: 0.8 }}
+                          transition={{ type: "spring", damping: 22, stiffness: 320 }}
+                          className="glass-panel px-3 py-1.5 rounded-xl border border-amber-500/40 bg-slate-950/85 text-amber-300 shadow-xl shadow-amber-500/10 flex items-center gap-2 w-full"
+                        >
+                          <Flame className="w-3.5 h-3.5 text-amber-400 animate-bounce shrink-0" />
+                          <div className="flex flex-col text-right flex-1 min-w-0">
+                            <span className="font-display text-[11px] font-bold text-amber-300 leading-none truncate">
+                              {combo.count}x COMBO STREAK!
+                            </span>
+                            <span className="font-mono text-[9px] text-amber-200/80 leading-tight mt-0.5 truncate">
+                              +{combo.scoreGain} pts ({combo.levelName})
+                            </span>
+                          </div>
+                        </motion.div>
+                      ))}
+                    </AnimatePresence>
+
+                    {/* Growing Heat Meter UI Gauge */}
+                    <div className="w-full glass-panel p-2 rounded-xl border border-amber-500/30 bg-slate-950/80 flex flex-col gap-1 mt-0.5 shadow-lg shadow-black/50 pointer-events-auto">
+                      <div className="flex items-center justify-between text-[10px] font-mono leading-none">
+                        <span className="flex items-center gap-1 text-amber-300 font-bold">
+                          <Flame className={`w-3 h-3 ${heatMeter >= 100 ? "text-rose-500 animate-bounce" : "text-amber-400"}`} />
+                          HYPER-HEAT
+                        </span>
+                        <span className={heatMeter >= 100 ? "text-rose-400 font-bold animate-pulse text-[9px]" : "text-amber-200/80 text-[9px]"}>
+                          {heatMeter >= 100 ? "MAX 2.0x!" : `${Math.round(heatMeter)}%`}
+                        </span>
+                      </div>
+                      <div className="w-full h-1.5 bg-black/60 rounded-full overflow-hidden border border-white/10 relative">
+                        <div
+                          className={`h-full transition-all duration-150 rounded-full ${
+                            heatMeter >= 100
+                              ? "bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 animate-pulse"
+                              : "bg-gradient-to-r from-purple-500 via-indigo-400 to-amber-400"
+                          }`}
+                          style={{ width: `${heatMeter}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Solar Flare Active Banner & Warm Orange Tint Overlay */}
+                  {solarFlareActive && (
+                    <div className="absolute inset-0 border-2 border-amber-500/60 bg-amber-500/10 pointer-events-none rounded-2xl z-20 animate-pulse shadow-[0_0_50px_rgba(245,158,11,0.25)]">
+                      <div className="absolute top-2 left-1/2 -translate-x-1/2 bg-amber-500 text-slate-950 font-mono font-extrabold text-[10px] px-3 py-1 rounded-full shadow-lg flex items-center gap-1.5 animate-bounce uppercase tracking-wider">
+                        <Zap className="w-3.5 h-3.5 fill-slate-950" />
+                        SOLAR FLARE: GRAVITY 2.5X!
+                      </div>
+                    </div>
+                  )}
                   
                   {/* Warning Danger Zone pulse backdrop indicator */}
                   {stats.timeRemainingBeforeGameOver < GAME_OVER_TIME_LIMIT && (
@@ -1624,43 +2278,26 @@ export default function App() {
                     Launch Corridor limit 70km
                   </div>
 
-                  {/* Main Interaction Canvas */}
-                  <canvas
-                    ref={canvasRef}
-                    id="cosmic-canvas"
-                    width={CONTAINER_WIDTH}
-                    height={CONTAINER_HEIGHT}
-                    className="w-full bg-transparent block cursor-crosshair shrink-0 relative z-10"
-                    onMouseDown={(e) => {
-                      setIsDragging(true);
-                      handleMoveAction(e.clientX);
-                    }}
-                    onMouseMove={(e) => {
-                      if (isDragging) handleMoveAction(e.clientX);
-                    }}
-                    onMouseUp={() => {
-                      if (isDragging) {
-                        setIsDragging(false);
-                        handleDropRelease();
-                      }
-                    }}
-                    onTouchStart={(e) => {
-                      setIsDragging(true);
-                      if (e.touches && e.touches[0]) {
-                        handleMoveAction(e.touches[0].clientX);
-                      }
-                    }}
-                    onTouchMove={(e) => {
-                      if (isDragging && e.touches && e.touches[0]) {
-                        handleMoveAction(e.touches[0].clientX);
-                      }
-                    }}
-                    onTouchEnd={() => {
-                      if (isDragging) {
-                        setIsDragging(false);
-                        handleDropRelease();
-                      }
-                    }}
+                  {/* 3D PBR WebGL Viewport (Hover/Arrows to aim, Click/Space to drop, Touch drag-and-release) */}
+                  <CosmicScene3D
+                    bodiesRef={bodiesRef}
+                    particlesRef={particlesRef}
+                    floatingTextsRef={floatingTextsRef}
+                    previewXRef={previewXRef}
+                    currentHeldLevelRef={currentHeldLevelRef}
+                    isHoldingRef={isHoldingRef}
+                    isPausedRef={isPausedRef}
+                    isReplayingRef={isReplayingRef}
+                    solarFlareActiveRef={solarFlareActiveRef}
+                    blackHoleEventRef={blackHoleEventRef}
+                    cameraPanRef={cameraPanRef}
+                    canvasShakeRef={canvasShakeRef}
+                    dangerRescueFlashRef={dangerRescueFlashRef}
+                    particleAestheticRef={particleAestheticRef}
+                    timeRemainingRef={timeRemainingRef}
+                    stageAccentColorRef={stageAccentColorRef}
+                    onPointerMoveX={handleMoveAction}
+                    onDropRelease={handleDropRelease}
                   />
 
                   {/* Warning pulse bar at absolute base of jar */}
@@ -1671,14 +2308,14 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* High-fidelity Pause Overlay Panel */}
+                  {/* Pause Overlay Panel (no backdrop-blur over WebGL) */}
                   <AnimatePresence>
                     {isPaused && (
                       <motion.div
                         initial={{ opacity: 0 }}
                         animate={{ opacity: 1 }}
                         exit={{ opacity: 0 }}
-                        className="absolute inset-0 bg-black/60 backdrop-blur-[6px] z-30 flex flex-col items-center justify-center p-6 text-center"
+                        className="absolute inset-0 bg-[#05020d]/82 z-30 flex flex-col items-center justify-center p-6 text-center"
                       >
                         <motion.div
                           initial={{ scale: 0.9, y: 15 }}
@@ -1698,18 +2335,51 @@ export default function App() {
 
                           <div className="mt-5 w-full flex flex-col gap-2">
                             <button
-                              onClick={() => setIsPaused(false)}
+                              onClick={() => {
+                                setConfirmPauseRestart(false);
+                                setIsPaused(false);
+                              }}
                               className="w-full bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 text-white text-xs font-mono py-3 rounded-xl border border-violet-400/20 flex items-center justify-center gap-2 font-bold tracking-wider transition-all duration-200 shadow-lg shadow-violet-500/20 active:scale-95"
                             >
                               <Play className="w-3.5 h-3.5 text-emerald-400 fill-emerald-400" />
                               RESUME SIMULATION
                             </button>
-                            
+
+                            {confirmPauseRestart ? (
+                              <div className="flex items-center gap-2">
+                                <button
+                                  onClick={() => setConfirmPauseRestart(false)}
+                                  className="flex-1 bg-white/5 hover:bg-white/10 text-purple-200 text-xs font-mono py-2.5 rounded-xl border border-white/10"
+                                >
+                                  KEEP RUN
+                                </button>
+                                <button
+                                  onClick={restartGame}
+                                  className="flex-1 bg-rose-600 hover:bg-rose-500 text-white text-xs font-mono font-bold py-2.5 rounded-xl"
+                                >
+                                  RESTART
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                onClick={() => {
+                                  if (stats.score > 500) {
+                                    setConfirmPauseRestart(true);
+                                  } else {
+                                    restartGame();
+                                  }
+                                }}
+                                className="w-full bg-white/5 hover:bg-white/10 text-purple-200 hover:text-white text-xs font-mono py-2.5 rounded-xl border border-white/5 transition-all duration-150 active:scale-95"
+                              >
+                                ABANDON &amp; RESTART
+                              </button>
+                            )}
+
                             <button
-                              onClick={restartGame}
-                              className="w-full bg-white/5 hover:bg-white/10 text-purple-200 hover:text-white text-xs font-mono py-2.5 rounded-xl border border-white/5 transition-all duration-150 active:scale-95"
+                              onClick={handleReturnToModes}
+                              className="w-full bg-transparent hover:bg-white/5 text-purple-300/80 hover:text-white text-[11px] font-mono py-2 rounded-xl border border-white/5 transition-all"
                             >
-                              ABANDON & RESTART
+                              SWITCH MODE
                             </button>
                           </div>
 
@@ -1722,26 +2392,33 @@ export default function App() {
                   </AnimatePresence>
                 </div>
 
-                {/* Sub-label coordinates info */}
-                <p className="text-[10px] font-mono text-violet-500/80 mt-3 text-center tracking-wide">
-                  TOUCH / CLICK CORRIDOR HEIGHT TO ACCRETE THERMAL SPHERES
+                {/* Sub-label controls hint */}
+                <p className="text-[10px] font-mono text-violet-400/80 mt-3 text-center tracking-wide">
+                  HOVER OR ARROWS TO AIM · CLICK OR SPACE TO DROP · [C] TO SWAP · [P] PAUSE
                 </p>
               </div>
 
-              {/* RIGHT COLUMN: CORE DASHBOARD & PROGRESSION LEGEND */}
-              <div className="col-span-1 lg:col-span-5 flex flex-col gap-6">
-                
-                {/* HUD Panels containing stats, next drop, volume (Animated sliding entrance) */}
+              {/* RIGHT COLUMN: COMPACT HUD & TABBED SIDE PANEL */}
+              <div className="col-span-1 lg:col-span-5 flex flex-col gap-4">
+                {/* Core Dashboard */}
                 <motion.div
-                  initial={{ opacity: 0, y: 25 }}
+                  initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.5, delay: 0.15, ease: "easeOut" }}
+                  transition={{ duration: 0.45, delay: 0.1, ease: "easeOut" }}
                 >
                   <ScoreBoard
                     stats={stats}
+                    gameMode={gameMode}
+                    blitzTimeLeftMs={blitzTimeLeftMs}
+                    currentStage={currentStage}
+                    nextStage={nextStage}
                     nextBodyLevel={nextHeldLevel}
+                    holdBodyLevel={holdLevel}
+                    canSwap={canSwap && !dropCooldown && isHolding && !isReplaying && !isPaused}
+                    onSwap={handleSwapSphere}
                     shakeCooldown={shakeCooldown}
-                    canShake={shakeCooldown === 0}
+                    canShake={shakeCooldown === 0 && !isReplaying}
+                    isDangerActive={stats.timeRemainingBeforeGameOver < GAME_OVER_TIME_LIMIT}
                     onShake={triggerGravityShake}
                     onRestart={restartGame}
                     volume={volume}
@@ -1751,22 +2428,67 @@ export default function App() {
                     isPaused={isPaused}
                     onTogglePause={togglePause}
                     onOpenSettings={() => setIsSettingsOpen(true)}
+                    consecutiveDays={consecutiveDays}
+                    streakBonusPercent={streakBonusPercent}
+                    musicTrackName={MUSIC_TRACK_NAMES[musicTrack] || MUSIC_TRACK_NAMES[0]}
+                    isMusicMuted={isMusicMuted}
+                    onSkipTrack={handleSkipTrack}
                   />
                 </motion.div>
 
-                {/* Legend inspect flow card (Animated staggered sliding entrance) */}
+                {/* Tabbed Mission / Fusion Cycle Panel */}
                 <motion.div
-                  initial={{ opacity: 0, y: 25 }}
+                  initial={{ opacity: 0, y: 20 }}
                   animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.5, delay: 0.3, ease: "easeOut" }}
+                  transition={{ duration: 0.45, delay: 0.2, ease: "easeOut" }}
+                  className="flex flex-col gap-2.5 flex-1 min-h-[260px]"
                 >
-                  <ProgressionLegend
-                    highestLevelMerged={highestLevelMerged}
-                    highlightedLevel={highlightedInspectLevel}
-                    onSelectLevel={(level) => setHighlightedInspectLevel(level)}
-                  />
-                </motion.div>
+                  <div className="flex bg-black/40 border border-white/10 rounded-xl p-1 gap-1" role="tablist">
+                    <button
+                      role="tab"
+                      aria-selected={sidebarTab === "mission"}
+                      onClick={() => setSidebarTab("mission")}
+                      id="tab-mission-btn"
+                      className={`flex-1 py-2 px-3 rounded-lg text-xs font-mono font-bold tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                        sidebarTab === "mission"
+                          ? "bg-amber-500/20 text-amber-200 border border-amber-400/30 shadow-sm"
+                          : "text-slate-400 hover:text-white border border-transparent"
+                      }`}
+                    >
+                      <Calendar className="w-3.5 h-3.5" />
+                      MISSION
+                      {dailyMission?.isCompleted && (
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                      )}
+                    </button>
+                    <button
+                      role="tab"
+                      aria-selected={sidebarTab === "cycle"}
+                      onClick={() => setSidebarTab("cycle")}
+                      id="tab-cycle-btn"
+                      className={`flex-1 py-2 px-3 rounded-lg text-xs font-mono font-bold tracking-wider flex items-center justify-center gap-1.5 transition-all ${
+                        sidebarTab === "cycle"
+                          ? "bg-violet-500/25 text-violet-100 border border-violet-400/30 shadow-sm"
+                          : "text-slate-400 hover:text-white border border-transparent"
+                      }`}
+                    >
+                      <Globe className="w-3.5 h-3.5" />
+                      CYCLE
+                    </button>
+                  </div>
 
+                  <div className="flex-1 min-h-0">
+                    {sidebarTab === "mission" ? (
+                      <DailyMissionCard mission={dailyMission} />
+                    ) : (
+                      <ProgressionLegend
+                        highestLevelMerged={Math.max(discoveredMaxLevel, highestLevelMerged)}
+                        highlightedLevel={highlightedInspectLevel}
+                        onSelectLevel={(level) => setHighlightedInspectLevel(level)}
+                      />
+                    )}
+                  </div>
+                </motion.div>
               </div>
             </motion.div>
           )}
@@ -1776,12 +2498,38 @@ export default function App() {
         <HowToPlay
           isOpen={isHelpOpen}
           onClose={() => setIsHelpOpen(false)}
+          highestLevelMerged={Math.max(discoveredMaxLevel, highestLevelMerged)}
         />
 
         {/* Modal High Scores and Achievements History */}
         <HighScoresModal
           isOpen={isHighScoresOpen}
           onClose={() => setIsHighScoresOpen(false)}
+        />
+
+        {/* Quantum Settings Modal */}
+        <SettingsModal
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+          particleAesthetic={particleAesthetic}
+          onParticleAestheticChange={handleParticleAestheticChange}
+          musicTrack={musicTrack}
+          onMusicTrackChange={handleMusicTrackChange}
+          musicVolume={musicVolume}
+          onMusicVolumeChange={handleMusicVolumeChange}
+          isMusicMuted={isMusicMuted}
+          onToggleMusicMute={handleToggleMusicMute}
+          autoCycleMusic={autoCycleMusic}
+          onToggleAutoCycleMusic={handleToggleAutoCycleMusic}
+          onOpenSoundboard={() => setIsSoundboardOpen(true)}
+        />
+
+        {/* Dedicated Cosmic Soundboard Preview Modal */}
+        <CosmicSoundboardModal
+          isOpen={isSoundboardOpen}
+          onClose={() => setIsSoundboardOpen(false)}
+          activeMusicTrack={musicTrack}
+          onApplyMusicTrack={handleMusicTrackChange}
         />
 
         {/* Toast Notification Layer (Milestones) */}
@@ -1794,7 +2542,7 @@ export default function App() {
                 animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
                 exit={{ opacity: 0, x: 50, y: -10, scale: 0.95 }}
                 transition={{ type: "spring", damping: 18, stiffness: 220 }}
-                className="pointer-events-auto bg-black/90 border border-purple-500/40 p-4 rounded-xl shadow-2xl flex items-start gap-3.5 backdrop-blur-md relative overflow-hidden"
+                className="pointer-events-auto bg-[#0c0818]/96 border border-purple-500/40 p-4 rounded-xl shadow-2xl flex items-start gap-3.5 relative overflow-hidden"
               >
                 {/* Background ambient glow inside toast */}
                 <div className="absolute top-0 right-0 w-24 h-24 bg-purple-500/10 rounded-full blur-2xl pointer-events-none" />
@@ -1836,7 +2584,7 @@ export default function App() {
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               id="gameover-overlay"
-              className="fixed inset-0 bg-black/85 backdrop-blur-lg flex items-center justify-center z-50 p-4 overflow-hidden"
+              className="fixed inset-0 bg-black/88 flex items-center justify-center z-50 p-4 overflow-hidden"
             >
               {/* Subtle animated expanding/collapsing radial gradient simulating final implosion */}
               <motion.div
@@ -1876,35 +2624,61 @@ export default function App() {
                 </span>
 
                 <h3 className="font-display text-3xl font-extrabold text-white tracking-tight mb-2">
-                  Gravity Collapse
+                  {gameOverReason === "time" ? "Time's Up!" : "Gravity Collapse"}
                 </h3>
-                <p className="text-xs font-mono text-rose-400 tracking-wider uppercase mb-6">
-                  Event horizon reached
+                <p className={`text-xs font-mono tracking-wider uppercase mb-6 ${
+                  gameOverReason === "time" ? "text-amber-300" : "text-rose-400"
+                }`}>
+                  {gameOverReason === "time" ? "3-Minute Blitz Complete" : "Event horizon reached"}
                 </p>
 
-                <div className="bg-black/40 border border-violet-950 rounded-2xl p-5 mb-8 space-y-3">
+                <div className="bg-black/40 border border-violet-950 rounded-2xl p-5 mb-6 space-y-3">
                   <div className="flex justify-between items-center text-xs text-violet-400 font-mono">
-                    <span>VORTEX ENERGY STACK</span>
+                    <span>FINAL SCORE</span>
                     <span className="font-bold text-white text-sm">{stats.score.toLocaleString()}</span>
                   </div>
                   <div className="border-t border-violet-950/60 pt-2.5 flex justify-between items-center text-xs text-violet-400 font-mono">
-                    <span>MAX RADIATION RECORD</span>
+                    <span>ALL-TIME BEST</span>
                     <span className="font-bold text-yellow-300 text-sm">{stats.highScore.toLocaleString()}</span>
                   </div>
                   <div className="border-t border-violet-950/60 pt-2.5 flex justify-between items-center text-xs text-violet-400 font-mono">
-                    <span>TOTAL ACCRETIONS</span>
+                    <span>STAGE REACHED</span>
+                    <span className="font-bold text-cyan-300 text-sm">
+                      {currentStage.stage}/{TOTAL_LEVELS} · {currentStage.sector}
+                    </span>
+                  </div>
+                  <div className="border-t border-violet-950/60 pt-2.5 flex justify-between items-center text-xs text-violet-400 font-mono">
+                    <span>TOTAL MERGES</span>
                     <span className="font-bold text-indigo-300 text-sm">{stats.mergesCount}</span>
                   </div>
                 </div>
 
-                <div className="flex flex-col sm:flex-row gap-3">
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    {(lastRunDrops.length > 0 || recordedDropsRef.current.length > 0) && (
+                      <button
+                        onClick={startReplay}
+                        id="replay-last-run-btn"
+                        className="flex-1 py-3.5 px-4 bg-indigo-600/30 hover:bg-indigo-600/50 border border-indigo-500/50 text-indigo-200 hover:text-white rounded-xl font-display font-medium text-sm transition-all duration-200 flex items-center justify-center gap-2"
+                      >
+                        <Play className="w-4 h-4 text-indigo-300 fill-indigo-300" />
+                        Replay Run
+                      </button>
+                    )}
+                    <button
+                      onClick={restartGame}
+                      id="restart-from-gameover-btn"
+                      className="flex-1 py-3.5 px-4 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 active:bg-violet-700 text-white rounded-xl font-display font-medium text-sm transition-all duration-200 shadow-lg shadow-violet-600/10 flex items-center justify-center gap-2"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      Play Again
+                    </button>
+                  </div>
                   <button
-                    onClick={restartGame}
-                    id="restart-from-gameover-btn"
-                    className="flex-1 py-3.5 px-4 bg-gradient-to-r from-violet-600 to-indigo-600 hover:from-violet-500 hover:to-indigo-500 active:bg-violet-700 text-white rounded-xl font-display font-medium text-sm transition-all duration-200 shadow-lg shadow-violet-600/10 flex items-center justify-center gap-2"
+                    onClick={handleReturnToModes}
+                    className="w-full py-2.5 px-4 bg-white/5 hover:bg-white/10 text-purple-200 hover:text-white rounded-xl font-mono text-xs border border-white/10 transition-all"
                   >
-                    <RefreshCw className="w-4 h-4" />
-                    Ignite Vacuum Chamber
+                    Switch Mode
                   </button>
                 </div>
               </motion.div>

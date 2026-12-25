@@ -1,11 +1,14 @@
 import React, { useState, useEffect } from "react";
 import { Trophy, Award, Calendar, Trash2, X, Sparkles, Globe, Shield, Zap, Activity } from "lucide-react";
 
+import { GameMode } from "../types";
+
 interface HighScoreEntry {
   id: string;
   score: number;
   merges: number;
   date: string;
+  mode?: GameMode;
 }
 
 interface HighScoresModalProps {
@@ -17,9 +20,13 @@ export const HighScoresModal: React.FC<HighScoresModalProps> = ({ isOpen, onClos
   const [activeTab, setActiveTab] = useState<"scores" | "milestones">("scores");
   const [highScores, setHighScores] = useState<HighScoreEntry[]>([]);
   const [unlockedMilestoneIds, setUnlockedMilestoneIds] = useState<string[]>([]);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearedNotice, setClearedNotice] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
+      setConfirmClear(false);
+      setClearedNotice(false);
       loadData();
     }
   }, [isOpen]);
@@ -57,17 +64,21 @@ export const HighScoresModal: React.FC<HighScoresModalProps> = ({ isOpen, onClos
   };
 
   const handleClearHistory = () => {
-    if (window.confirm("Are you sure you want to clear your high scores and reset all celestial history?")) {
-      try {
-        localStorage.removeItem("cosmic_high_scores_list");
-        localStorage.removeItem("cosmic_merger_highscore");
-        localStorage.removeItem("cosmic_unlocked_milestones");
-        setHighScores([]);
-        setUnlockedMilestoneIds([]);
-        alert("Telemetry logs and high scores cleared successfully.");
-      } catch (e) {
-        console.warn("Could not clear high scores", e);
-      }
+    if (!confirmClear) {
+      setConfirmClear(true);
+      return;
+    }
+    try {
+      localStorage.removeItem("cosmic_high_scores_list");
+      localStorage.removeItem("cosmic_merger_highscore");
+      localStorage.removeItem("cosmic_unlocked_milestones");
+      setHighScores([]);
+      setUnlockedMilestoneIds([]);
+      setConfirmClear(false);
+      setClearedNotice(true);
+      setTimeout(() => setClearedNotice(false), 3000);
+    } catch (e) {
+      console.warn("Could not clear high scores", e);
     }
   };
 
@@ -101,20 +112,26 @@ export const HighScoresModal: React.FC<HighScoresModalProps> = ({ isOpen, onClos
     },
     {
       id: "level_5",
-      title: "Gas Giant Synthesizer",
-      description: "Sustain a massive level 5 gas giant.",
+      title: "Blue Marble",
+      description: "Synthesize a Level 5 Earth.",
       icon: <Globe className="w-5 h-5 text-cyan-400" />,
     },
     {
       id: "level_9",
+      title: "Solar Architect",
+      description: "Ignite a Level 9 Sol star.",
+      icon: <Zap className="w-5 h-5 text-amber-300" />,
+    },
+    {
+      id: "level_10",
       title: "Event Horizon",
-      description: "Accrete a level 9 super-massive Black Hole.",
+      description: "Fuse two Sol stars into a Level 10 Black Hole.",
       icon: <Activity className="w-5 h-5 text-pink-400" />,
     },
     {
       id: "score_10000",
       title: "Vortex Overlord",
-      description: "Accumulate a staggering 10,000 Vortex Energy units.",
+      description: "Accumulate 10,000 points in a single run.",
       icon: <Trophy className="w-5 h-5 text-amber-400" />,
     }
   ];
@@ -149,7 +166,7 @@ export const HighScoresModal: React.FC<HighScoresModalProps> = ({ isOpen, onClos
         {/* Modal Title Header */}
         <h3 className="font-display text-2xl font-black text-white text-center mb-4 flex items-center justify-center gap-2">
           <Trophy className="w-6 h-6 text-amber-400" />
-          SYSTEM TELEMETRY
+          HIGH SCORES &amp; MILESTONES
         </h3>
 
         {/* Custom Tabs */}
@@ -209,8 +226,19 @@ export const HighScoresModal: React.FC<HighScoresModalProps> = ({ isOpen, onClos
                           {index + 1}
                         </span>
                         <div>
-                          <div className={`text-sm font-bold font-display ${isTopRank ? "text-amber-200" : "text-white"}`}>
-                            {entry.score.toLocaleString()} <span className="text-[10px] font-mono font-normal text-purple-400">PTS</span>
+                          <div className={`text-sm font-bold font-display flex items-center gap-2 ${isTopRank ? "text-amber-200" : "text-white"}`}>
+                            <span>
+                              {entry.score.toLocaleString()} <span className="text-[10px] font-mono font-normal text-purple-400">PTS</span>
+                            </span>
+                            {entry.mode && entry.mode !== "classic" && (
+                              <span className={`text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border ${
+                                entry.mode === "blitz"
+                                  ? "bg-amber-500/20 text-amber-200 border-amber-400/30"
+                                  : "bg-emerald-500/20 text-emerald-200 border-emerald-400/30"
+                              }`}>
+                                {entry.mode === "blitz" ? "Blitz" : "Zen"}
+                              </span>
+                            )}
                           </div>
                           <div className="text-[10px] text-purple-300/60 font-mono mt-0.5 flex items-center gap-1.5">
                             <Calendar className="w-3 h-3 opacity-70" />
@@ -272,25 +300,50 @@ export const HighScoresModal: React.FC<HighScoresModalProps> = ({ isOpen, onClos
         </div>
 
         {/* Action controls footer */}
-        <div className="mt-5 pt-4 border-t border-white/10 flex items-center gap-3 shrink-0">
-          {(activeTab === "scores" && highScores.length > 0) || (activeTab === "milestones" && unlockedMilestoneIds.length > 0) ? (
-            <button
-              onClick={handleClearHistory}
-              className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-rose-950/20 border border-rose-500/30 hover:border-rose-500 hover:bg-rose-900/10 text-rose-300 text-xs font-mono rounded-xl transition-all duration-200 active:scale-95"
-              id="clear-logs-btn"
-            >
-              <Trash2 className="w-4 h-4 text-rose-400" />
-              CLEAR LOGS
-            </button>
-          ) : null}
+        <div className="mt-5 pt-4 border-t border-white/10 flex flex-col gap-2.5 shrink-0">
+          {clearedNotice && (
+            <div className="text-[11px] font-mono text-emerald-300 bg-emerald-950/40 border border-emerald-500/30 rounded-lg px-3 py-1.5 text-center">
+              History and achievements cleared.
+            </div>
+          )}
+          <div className="flex items-center gap-2.5">
+            {((activeTab === "scores" && highScores.length > 0) || (activeTab === "milestones" && unlockedMilestoneIds.length > 0)) && (
+              confirmClear ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    onClick={handleClearHistory}
+                    className="px-3 py-2.5 bg-rose-600 hover:bg-rose-500 text-white text-xs font-mono font-bold rounded-xl transition-all active:scale-95"
+                    id="confirm-clear-logs-btn"
+                  >
+                    CONFIRM
+                  </button>
+                  <button
+                    onClick={() => setConfirmClear(false)}
+                    className="px-3 py-2.5 bg-white/5 hover:bg-white/10 text-purple-200 text-xs font-mono rounded-xl border border-white/10 transition-all"
+                  >
+                    CANCEL
+                  </button>
+                </div>
+              ) : (
+                <button
+                  onClick={handleClearHistory}
+                  className="flex items-center justify-center gap-1.5 px-4 py-2.5 bg-rose-950/20 border border-rose-500/30 hover:border-rose-500 hover:bg-rose-900/10 text-rose-300 text-xs font-mono rounded-xl transition-all duration-200 active:scale-95"
+                  id="clear-logs-btn"
+                >
+                  <Trash2 className="w-4 h-4 text-rose-400" />
+                  CLEAR
+                </button>
+              )
+            )}
 
-          <button
-            onClick={onClose}
-            className="flex-1 py-2.5 px-4 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl font-display font-medium text-xs transition-all duration-200 hover:shadow-lg hover:shadow-purple-600/20 text-center"
-            id="close-scores-btn"
-          >
-            Acknowledge
-          </button>
+            <button
+              onClick={onClose}
+              className="flex-1 py-2.5 px-4 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white rounded-xl font-display font-medium text-xs transition-all duration-200 hover:shadow-lg hover:shadow-purple-600/20 text-center"
+              id="close-scores-btn"
+            >
+              Done
+            </button>
+          </div>
         </div>
 
       </div>
