@@ -287,16 +287,26 @@ export const CosmicScene3D: React.FC<CosmicScene3DProps> = (props) => {
     baseMesh.receiveShadow = !isSoftwareGl;
     vesselGroup.add(baseMesh);
 
+    const baseDeckMat = new THREE.MeshStandardMaterial({
+      color: "#150e2b",
+      map: brushedMetal,
+      metalness: 0.48,
+      roughness: 0.68,
+      envMapIntensity: 0.25,
+      emissive: "#1a0b3d",
+      emissiveIntensity: 0.14,
+    });
     const baseInsetGeo = new THREE.BoxGeometry(JAR_W + 0.12, 0.08, JAR_D + 0.08);
-    const baseInset = new THREE.Mesh(baseInsetGeo, trimMat);
+    const baseInset = new THREE.Mesh(baseInsetGeo, baseDeckMat);
     baseInset.position.set(0, -JAR_H / 2 + 0.01, 0);
+    baseInset.receiveShadow = !isSoftwareGl;
     vesselGroup.add(baseInset);
 
     // Inner recessed floor glow plate
     const floorGlowMat = new THREE.MeshBasicMaterial({
-      color: "#2e1065",
+      color: "#22104a",
       transparent: true,
-      opacity: 0.14,
+      opacity: 0.22,
     });
     const floorGlow = new THREE.Mesh(new THREE.PlaneGeometry(JAR_W - 0.08, JAR_D - 0.18), floorGlowMat);
     floorGlow.rotation.x = -Math.PI / 2;
